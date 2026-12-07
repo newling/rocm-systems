@@ -4154,6 +4154,7 @@ set(_rj_maintenance_interposer_cases
     FinalDrmCloseWaitsForSnapshotOnWritebackFailure
 )
 set(_rj_hook_interposer_cases
+    KfdOverwriteBalancesReferences
     TimelineWaitAllowsThreadExitFromSignal
     LiveSvmDenialEndsOnHostVmaReplacement
     ${_rj_maintenance_interposer_cases}
@@ -4235,6 +4236,8 @@ set(_rj_interposer_dup_tests
     Dup2OverPrimaryInvalidatesKfdIdentity
     Dup2OntoFreshFdRoutesKfd
     Dup3RoutesKfdAndRejectsSameFd
+    KfdOverwriteBalancesReferences
+    KfdOpenAndDupPreserveRoutingOnExhaustion
     ReopenAfterPrimaryOverwriteKeepsBackend
     SerializedReopenUnderContentionStaysRoutable
     VforkChildCloseKeepsParentKfdRoutable
@@ -4248,6 +4251,7 @@ if(NOT RJ_ENABLE_TSAN)
     list(
         APPEND _rj_interposer_dup_tests
         DrmCloseReuseRaceNeverMisclassifiesDuplicate
+        KfdOverwriteRaceKeepsRoutingConsistent
     )
 endif()
 
@@ -6327,6 +6331,7 @@ if(RJ_ENABLE_HIP_TESTS)
             DaemonTest.InterposerDupSerializedReopenUnderContentionRemote
             DaemonTest.InterposerDupKeepsRoutingAfterPrimaryCloseRemote
             DaemonTest.InterposerDup2OverPrimaryInvalidatesRemote
+            DaemonTest.InterposerKfdExhaustionRemote
             DaemonTest.InterposerProcMapsNamesRemoteKfdMarker
             DaemonTest.ClientMunmapClearsOnlyReplacedSvmPolicy
             DaemonTest.RemotePrimeImportRetainsExportedBacking
@@ -6335,6 +6340,12 @@ if(RJ_ENABLE_HIP_TESTS)
             DaemonTest.RemoteGemVaRejectedReplacePreservesOriginal
             DaemonTest.RemoteGemVaReplacePreservesOriginalTail
         )
+        if(NOT RJ_ENABLE_TSAN)
+            list(
+                APPEND RJ_DAEMON_TESTS
+                DaemonTest.InterposerKfdOverwriteRaceRemote
+            )
+        endif()
         # ROCr leaks also affect masked LDS reuse in daemon mode. Its TSan
         # case passes, so keep that coverage as well as regular builds.
         if(NOT RJ_ENABLE_ASAN)
