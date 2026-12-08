@@ -58,7 +58,6 @@ RJ_DIAGNOSTIC_POP
 #include <charconv>
 #include <chrono>
 #include <climits>
-#include <condition_variable>
 #include <csignal>
 #include <cstdarg>
 #include <cstdio>
@@ -1519,7 +1518,14 @@ public:
   bool closing_socket(int fd) const { return closing_sockets_.contains(fd); }
 
   void wait_for_socket_close(int fd, std::unique_lock<std::mutex> &lock) {
-    socket_closed_.wait(lock, [&] { return !closing_socket(fd); });
+    // A duplicate can hold backend references while waiting on the socket close.
+    // Keep the wait out of pthread cancellation points.
+    while (closing_socket(fd)) {
+      const uint32_t generation = socket_close_generation_.load(std::memory_order_relaxed);
+      lock.unlock();
+      socket_close_generation_.wait(generation, std::memory_order_relaxed);
+      lock.lock();
+    }
   }
 
   // SO_LINGER can block long after Linux has detached the file from its
@@ -1533,7 +1539,8 @@ public:
         const int error = errno;
         auto lifecycle = ctx.lock_fd_lifecycle();
         ctx.closing_sockets_.erase(fd);
-        ctx.socket_closed_.notify_all();
+        ctx.socket_close_generation_.fetch_add(1, std::memory_order_relaxed);
+        ctx.socket_close_generation_.notify_all();
         errno = error;
       }
     } finish{*this, fd};
@@ -4150,7 +4157,7 @@ private:
   /// See lock_fd_lifecycle() for the required lock order.
   std::mutex fd_lifecycle_mutex_;
   std::unordered_set<int> closing_sockets_;
-  std::condition_variable socket_closed_;
+  std::atomic<uint32_t> socket_close_generation_{0};
   std::mutex remote_mutex_;
   std::unordered_map<int, std::string> sysfs_fds_;
   std::unordered_map<int, DrmFileToken> drm_fds_;
