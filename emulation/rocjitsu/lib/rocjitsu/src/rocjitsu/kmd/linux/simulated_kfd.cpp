@@ -3190,7 +3190,7 @@ const SimulatedKfd::GpuDevice *SimulatedKfd::find_gpu(uint32_t gpu_id) const {
 namespace {
 struct PrimaryFds {
   std::mutex mutex;
-  std::unordered_set<int> live;
+  std::unordered_map<int, SimulatedKfd *> live;
 };
 
 // Interposed close can run before driver publication and during DSO teardown.
@@ -3204,6 +3204,18 @@ bool SimulatedKfd::owns_primary_fd(int fd) {
   auto &fds = primary_fds();
   std::lock_guard lock(fds.mutex);
   return fds.live.contains(fd);
+}
+
+int SimulatedKfd::replace_primary_fd(int fd, const std::function<int()> &replace) {
+  auto &fds = primary_fds();
+  std::lock_guard lock(fds.mutex);
+  const auto owner = fds.live.find(fd);
+  const int result = replace();
+  if (result >= 0 && owner != fds.live.end()) {
+    owner->second->fd_.store(-1, std::memory_order_release);
+    fds.live.erase(owner);
+  }
+  return result;
 }
 
 SimulatedKfd::~SimulatedKfd() {
@@ -3237,11 +3249,13 @@ SimulatedKfd::~SimulatedKfd() {
     std::lock_guard lock(cu_ingress_access_->mutex);
     cu_ingress_access_->standalone_after_shutdown = close_result == 0;
   }
-  if (int fd = fd_.exchange(-1); fd >= 0) {
+  if (fd() >= 0) {
     auto &fds = primary_fds();
     std::lock_guard lock(fds.mutex);
-    fds.live.erase(fd);
-    libc_passthrough().close(fd);
+    if (const int backing = fd_.exchange(-1); backing >= 0) {
+      fds.live.erase(backing);
+      ::syscall(SYS_close, backing);
+    }
   }
 }
 
@@ -3537,7 +3551,7 @@ bool SimulatedKfd::ensure_fd_created() {
                                    std::memory_order_acquire)) {
     libc_passthrough().close(new_fd);
   } else {
-    fds.live.insert(new_fd);
+    fds.live.emplace(new_fd, this);
   }
   return true;
 }

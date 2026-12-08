@@ -5891,7 +5891,13 @@ template <typename Duplicate> int duplicate_fd(int source, int target, Duplicate
         continue;
       }
       drm_file = ctx.reserve_drm_file(source);
-      rc = target >= 0 ? InterposerContext::PrivateDrmFd::replace(target, invoke) : invoke();
+      if (fixed_target) {
+        rc = InterposerContext::PrivateDrmFd::replace(target, [&] {
+          return SimulatedKfd::replace_primary_fd(target, [&invoke] { return invoke(); });
+        });
+      } else {
+        rc = invoke();
+      }
       error = errno;
       if (rc >= 0) {
         displaced = ctx.publish_fd(rc, reserved, source, drm_file);

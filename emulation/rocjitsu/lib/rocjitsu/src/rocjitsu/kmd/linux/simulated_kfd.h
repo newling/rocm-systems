@@ -503,6 +503,9 @@ public:
 
   // Covers private eventfds even before a new driver is ready for dispatch.
   static bool owns_primary_fd(int fd);
+  /// Run a kernel replacement under the same lock as private fd retirement.
+  /// The callback must use the native descriptor operation.
+  static int replace_primary_fd(int fd, const std::function<int()> &replace);
   [[nodiscard]] int open_app_backing() override { return open(); }
   bool invalidate_primary_fd(int fd) override;
 
