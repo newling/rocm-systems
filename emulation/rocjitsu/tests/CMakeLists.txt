@@ -4134,6 +4134,7 @@ set(_rj_maintenance_interposer_cases
 )
 set(_rj_hook_interposer_cases
     KfdOverwriteBalancesReferences
+    PrivateKfdOverwriteDuringStartupPreservesRouting
     TimelineWaitAllowsThreadExitFromSignal
     LiveSvmDenialEndsOnHostVmaReplacement
     ${_rj_maintenance_interposer_cases}
@@ -4216,7 +4217,6 @@ set(_rj_interposer_dup_tests
     Dup2OntoFreshFdRoutesKfd
     Dup3RoutesKfdAndRejectsSameFd
     KfdOverwriteBalancesReferences
-    KfdOpenAndDupPreserveRoutingOnExhaustion
     ReopenAfterPrimaryOverwriteKeepsBackend
     SerializedReopenUnderContentionStaysRoutable
     VforkChildCloseKeepsParentKfdRoutable
@@ -4231,6 +4231,7 @@ if(NOT RJ_ENABLE_TSAN)
         APPEND _rj_interposer_dup_tests
         DrmCloseReuseRaceNeverMisclassifiesDuplicate
         KfdOverwriteRaceKeepsRoutingConsistent
+        PrivateKfdOverwriteDuringStartupPreservesRouting
     )
 endif()
 
@@ -4296,6 +4297,8 @@ if(NOT (RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR))
         Dup2PreservesHiddenDoorbellBacking
         Dup3PreservesHiddenDoorbellBacking
         NonDrmDuplicatesClearStaleDrmTracking
+        KfdOpenAndDupPreserveRoutingOnExhaustion
+        KfdOpenReplacesStaleDrmTracking
     )
     list(
         APPEND _rj_interposer_drm_tests
@@ -6310,7 +6313,6 @@ if(RJ_ENABLE_HIP_TESTS)
             DaemonTest.InterposerDupSerializedReopenUnderContentionRemote
             DaemonTest.InterposerDupKeepsRoutingAfterPrimaryCloseRemote
             DaemonTest.InterposerDup2OverPrimaryInvalidatesRemote
-            DaemonTest.InterposerKfdExhaustionRemote
             DaemonTest.InterposerProcMapsNamesRemoteKfdMarker
             DaemonTest.ClientMunmapClearsOnlyReplacedSvmPolicy
             DaemonTest.RemotePrimeImportRetainsExportedBacking
@@ -6323,6 +6325,13 @@ if(RJ_ENABLE_HIP_TESTS)
             list(
                 APPEND RJ_DAEMON_TESTS
                 DaemonTest.InterposerKfdOverwriteRaceRemote
+            )
+        endif()
+        if(NOT (RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR))
+            list(
+                APPEND RJ_DAEMON_TESTS
+                DaemonTest.InterposerKfdExhaustionRemote
+                DaemonTest.InterposerKfdOpenReplacesStaleDrmTrackingRemote
             )
         endif()
         # ROCr leaks also affect masked LDS reuse in daemon mode. Its TSan
