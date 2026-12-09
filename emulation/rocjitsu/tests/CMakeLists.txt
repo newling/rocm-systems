@@ -4255,6 +4255,8 @@ if(NOT RJ_ENABLE_TSAN)
         PrivateKfdOverwriteDuringStartupPreservesRouting
         CancelledClosePreservesDescriptorRouting
         LingeringDup2TargetDoesNotBlockOtherCloses
+        CancelledLingeringCloseReleasesItsNumber
+        CancelledDup2WaitingForCloseCompletes
     )
 endif()
 

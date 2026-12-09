@@ -1467,6 +1467,82 @@ TEST(InterposerDupTest, LingeringDup2TargetDoesNotBlockOtherCloses) {
   EXPECT_EQ(close(source), 0);
 }
 
+// Cancel a thread while its close lingers. Bookkeeping for that number must
+// finish before the thread acts on the request, so a later fixed dup does not
+// wait for a close that will never be reported complete.
+TEST(InterposerDupTest, CancelledLingeringCloseReleasesItsNumber) {
+  LingeringSocket target;
+  ASSERT_GE(target.fd, 0);
+  const int source = open("/dev/null", O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(source, 0);
+
+  pthread_t closer;
+  ASSERT_EQ(pthread_create(
+                &closer, nullptr,
+                [](void *arg) -> void * {
+                  close(*static_cast<int *>(arg));
+                  return nullptr;
+                },
+                &target.fd),
+            0);
+  while (fcntl(target.fd, F_GETFD) >= 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  ASSERT_EQ(pthread_cancel(closer), 0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  target.release_linger();
+  void *result = nullptr;
+  ASSERT_EQ(pthread_join(closer, &result), 0);
+  EXPECT_EQ(result, PTHREAD_CANCELED);
+
+  ASSERT_EQ(dup2(source, target.fd), target.fd);
+  EXPECT_EQ(close(target.fd), 0);
+  EXPECT_EQ(close(source), 0);
+}
+
+// A fixed dup can wait for another thread's lingering close of its target.
+// Cancelling it there must neither strand the fd lock nor abandon the dup.
+TEST(InterposerDupTest, CancelledDup2WaitingForCloseCompletes) {
+  LingeringSocket target;
+  ASSERT_GE(target.fd, 0);
+  const int source = open("/dev/null", O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(source, 0);
+
+  std::thread closer([&] { EXPECT_EQ(close(target.fd), 0); });
+  while (fcntl(target.fd, F_GETFD) >= 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  struct Duplicate {
+    int source;
+    int target;
+    std::atomic<int> result{-2};
+  } duplicate{source, target.fd};
+  pthread_t duplicator;
+  ASSERT_EQ(pthread_create(
+                &duplicator, nullptr,
+                [](void *arg) -> void * {
+                  auto &state = *static_cast<Duplicate *>(arg);
+                  state.result.store(dup2(state.source, state.target));
+                  pthread_testcancel();
+                  return nullptr;
+                },
+                &duplicate),
+            0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  ASSERT_EQ(duplicate.result.load(), -2) << "dup2 did not wait for the closing target";
+  ASSERT_EQ(pthread_cancel(duplicator), 0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  target.release_linger();
+  closer.join();
+  void *result = nullptr;
+  ASSERT_EQ(pthread_join(duplicator, &result), 0);
+  EXPECT_EQ(result, PTHREAD_CANCELED);
+  EXPECT_EQ(duplicate.result.load(), target.fd);
+  EXPECT_EQ(close(target.fd), 0);
+  EXPECT_EQ(close(source), 0);
+}
+
 TEST(InterposerDupTest, PrivateKfdOverwriteDuringStartupPreservesRouting) {
   auto starting_fd =
       reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "rj_interposer_test_starting_kfd_fd"));
