@@ -5877,6 +5877,17 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
 } // extern "C"
 
 namespace {
+// Linux runs the final close of a socket replaced by dup2/dup3 inside that
+// call, where SO_LINGER can block for seconds. Return another reference so
+// the final close can run after the descriptor locks are released.
+int hold_replaced_socket(int target) {
+  struct stat st {};
+  if (syscall(SYS_fstat, target, &st) != 0 || !S_ISSOCK(st.st_mode)) {
+    return -1;
+  }
+  return static_cast<int>(syscall(SYS_fcntl, target, F_DUPFD_CLOEXEC, 0));
+}
+
 template <typename Duplicate> int duplicate_fd(int source, int target, Duplicate &&invoke) {
   DeferCancellation guard;
   auto &ctx = InterposerContext::ctx;
@@ -5893,6 +5904,7 @@ template <typename Duplicate> int duplicate_fd(int source, int target, Duplicate
     }
     InterposerContext::DrmFileToken drm_file;
     InterposerContext::DisplacedFd displaced;
+    int replaced_socket = -1;
     int rc;
     int error;
     {
@@ -5912,6 +5924,9 @@ template <typename Duplicate> int duplicate_fd(int source, int target, Duplicate
         continue;
       }
       drm_file = ctx.reserve_drm_file(source);
+      if (fixed_target) {
+        replaced_socket = hold_replaced_socket(target);
+      }
       rc = fixed_target
                ? InterposerContext::PrivateDrmFd::replace(
                      target, [&] { return rocjitsu::PrivateKfdFd::replace(target, invoke); })
@@ -5920,6 +5935,9 @@ template <typename Duplicate> int duplicate_fd(int source, int target, Duplicate
       if (rc >= 0) {
         displaced = ctx.publish_fd(rc, reserved, source, drm_file);
       }
+    }
+    if (replaced_socket >= 0) {
+      syscall(SYS_close, replaced_socket);
     }
     if (rc < 0) {
       if (reserved) {

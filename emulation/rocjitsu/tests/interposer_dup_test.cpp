@@ -51,6 +51,7 @@ RJ_DIAGNOSTIC_POP
 #include <linux/futex.h>
 #include <linux/sync_file.h>
 #include <memory>
+#include <netinet/in.h>
 #include <poll.h>
 #include <spawn.h>
 #include <string>
@@ -1381,6 +1382,89 @@ TEST(InterposerDupTest, CancelledClosePreservesDescriptorRouting) {
   }
   EXPECT_EQ(close(sockets[1]), 0);
   EXPECT_EQ(close(kfd), 0);
+}
+
+namespace {
+
+// A loopback TCP socket whose final close lingers until its peer closes,
+// because the peer never reads the queued data.
+struct LingeringSocket {
+  int fd = -1;
+  int peer = -1;
+
+  LingeringSocket() {
+    const int listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    EXPECT_GE(listener, 0);
+    const int buffer_size = 4096;
+    EXPECT_EQ(setsockopt(listener, SOL_SOCKET, SO_RCVBUF, &buffer_size, sizeof(buffer_size)), 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t length = sizeof(address);
+    EXPECT_EQ(bind(listener, reinterpret_cast<sockaddr *>(&address), length), 0);
+    EXPECT_EQ(listen(listener, 1), 0);
+    EXPECT_EQ(getsockname(listener, reinterpret_cast<sockaddr *>(&address), &length), 0);
+    fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    EXPECT_GE(fd, 0);
+    EXPECT_EQ(setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buffer_size, sizeof(buffer_size)), 0);
+    EXPECT_EQ(connect(fd, reinterpret_cast<sockaddr *>(&address), length), 0);
+    peer = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+    EXPECT_GE(peer, 0);
+    EXPECT_EQ(close(listener), 0);
+    const linger option{1, 5};
+    EXPECT_EQ(setsockopt(fd, SOL_SOCKET, SO_LINGER, &option, sizeof(option)), 0);
+    std::array<char, 4096> bytes{};
+    while (send(fd, bytes.data(), bytes.size(), MSG_DONTWAIT | MSG_NOSIGNAL) > 0) {
+    }
+    EXPECT_EQ(errno, EAGAIN);
+    int pending = 0;
+    EXPECT_EQ(ioctl(fd, TIOCOUTQ, &pending), 0);
+    EXPECT_GT(pending, 0);
+  }
+
+  void release_linger() {
+    EXPECT_EQ(shutdown(peer, SHUT_RDWR), 0);
+    EXPECT_EQ(close(peer), 0);
+    peer = -1;
+  }
+
+  ~LingeringSocket() {
+    if (peer >= 0) {
+      close(peer);
+    }
+  }
+};
+
+} // namespace
+
+// Linux runs a replaced socket's lingering close inside dup2. Other threads
+// must still be able to close unrelated descriptors meanwhile.
+TEST(InterposerDupTest, LingeringDup2TargetDoesNotBlockOtherCloses) {
+  LingeringSocket target;
+  ASSERT_GE(target.fd, 0);
+  const int source = open("/dev/null", O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(source, 0);
+  int unrelated[2];
+  ASSERT_EQ(pipe2(unrelated, O_CLOEXEC), 0);
+
+  std::atomic<bool> replaced{false};
+  std::thread replacer([&] {
+    EXPECT_EQ(dup2(source, target.fd), target.fd);
+    replaced.store(true);
+  });
+  struct stat st {};
+  while (fstat(target.fd, &st) == 0 && S_ISSOCK(st.st_mode)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_EQ(close(unrelated[0]), 0);
+  EXPECT_FALSE(replaced.load()) << "the unrelated close waited for the socket linger";
+  target.release_linger();
+  replacer.join();
+  EXPECT_TRUE(S_ISCHR(st.st_mode));
+  EXPECT_EQ(close(unrelated[1]), 0);
+  EXPECT_EQ(close(target.fd), 0);
+  EXPECT_EQ(close(source), 0);
 }
 
 TEST(InterposerDupTest, PrivateKfdOverwriteDuringStartupPreservesRouting) {
