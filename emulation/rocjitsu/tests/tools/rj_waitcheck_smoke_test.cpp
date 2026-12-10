@@ -606,8 +606,12 @@ TEST_F(RjWaitcheck, IncompleteObjectStillReportsCompletedKernelHazards) {
       rocjitsu::EF_AMDGPU_MACH_AMDGCN_GFX1201);
   ASSERT_TRUE(write_binary_file(input, image));
 
+  const auto scoped = run_waitcheck(input, "--kernel-entry 0 --no-fail", 0);
+  constexpr std::string_view work = "instructions=3 memory-events=1";
+  ASSERT_TRUE(contains(scoped.out, work)) << scoped.out;
   const auto scan = run_waitcheck(input, "--no-fail", 2);
   EXPECT_TRUE(contains(scan.out, ":kernel=hazard@")) << scan.out;
+  EXPECT_TRUE(contains(scan.out, work)) << scan.out;
   EXPECT_TRUE(contains(scan.out, "diagnostics=>=1 analysis-errors=1")) << scan.out;
   // The failed second entry and an absent wave32 group at the first entry
   // must not recover a hazard from the unselected wave64 group.
@@ -623,6 +627,7 @@ TEST_F(RjWaitcheck, IncompleteObjectStillReportsCompletedKernelHazards) {
             (check_parity ? " --counter-parity-jsonl " + shell_quote(parity.string()) : ""),
         2);
     EXPECT_TRUE(contains(result.out, "code-objects=0/1 kernels=1/2")) << result.out;
+    EXPECT_TRUE(contains(result.out, work)) << result.out;
     const auto rows = read_text_file(diagnostics);
     EXPECT_EQ(std::ranges::count(rows, '\n'), 1) << rows;
     EXPECT_TRUE(contains(rows, "\"kernel_name\":\"hazard\"")) << rows;

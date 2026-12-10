@@ -100,6 +100,12 @@ struct ScanTotals {
   size_t counter_underaccounting = 0;
   size_t counter_unmodeled_waits = 0;
   size_t counter_parity_indeterminate_groups = 0;
+
+  void count_completed_work(const WaitcheckReport &report) {
+    instructions_analyzed += report.instructions_analyzed;
+    memory_events_tracked += report.memory_events_tracked;
+    diagnostics += report.diagnostics_observed;
+  }
 };
 
 struct CodeObjectAnalysis {
@@ -908,9 +914,7 @@ run_code_object_analysis(const CliOptions &options, rj_code_target_id_t target,
   }
 
   ++totals.code_objects;
-  totals.instructions_analyzed += report.instructions_analyzed;
-  totals.memory_events_tracked += report.memory_events_tracked;
-  totals.diagnostics += report.diagnostics_observed;
+  totals.count_completed_work(report);
   totals.counter_parity_fields += report.counter_parity_fields_checked;
   totals.counter_parity_exact += report.counter_parity_exact;
   totals.counter_underaccounting += report.counter_underaccounting_observed;
@@ -962,7 +966,7 @@ void recover_kernel_hazards(const CliOptions &options, const std::string &input_
       print_diagnostics(input_path, target, code_object_index, partial.diagnostics);
       omitted += partial.diagnostics_observed - partial.diagnostics.size();
     }
-    totals.diagnostics += partial.diagnostics_observed;
+    totals.count_completed_work(partial);
   }
   if (!diagnostic_writer && !options.summary_only) {
     print_omitted_diagnostics(omitted);
@@ -1229,7 +1233,7 @@ void scan_input(const CliOptions &options, const std::string &input_path, ScanTo
         for (size_t work_index : task.work_item_indices) {
           WaitcheckReport &partial = work_results[work_index].report;
           if (partial.supported && partial.complete) {
-            totals.diagnostics += partial.diagnostics_observed;
+            totals.count_completed_work(partial);
           } else {
             const WorkItem &work = work_items[work_index];
             const auto batch = task.image->kernels().subspan(work.first_kernel, work.kernel_count);
