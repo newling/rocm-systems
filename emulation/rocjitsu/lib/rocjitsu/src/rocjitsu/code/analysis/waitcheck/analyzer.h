@@ -1091,9 +1091,10 @@ private:
       case Operation::DS_WRITE_B128: {
         const auto addr = inst.src_operand(0)->to_register_ref();
         const auto base = addr ? vgprs.find(addr->index) : vgprs.end();
-        if (base != vgprs.end() && base->second < lds_bytes) {
-          return ByteInterval::within(base->second + (inst.raw_encoding()[0] & 0xffffu),
-                                      inst.dst_operand(0)->size_bits() / 8, lds_bytes);
+        if (base != vgprs.end()) {
+          // The VGPR and instruction offset form a 32-bit address before the LDS bounds check.
+          const uint32_t address = base->second + (inst.raw_encoding()[0] & 0xffffu);
+          return ByteInterval::within(address, inst.dst_operand(0)->size_bits() / 8, lds_bytes);
         }
         return std::nullopt;
       }

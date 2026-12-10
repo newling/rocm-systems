@@ -1579,6 +1579,26 @@ TEST(WaitcheckTest, CdnaLdsDmaChecksOnlyOverlappingBytesWithKnownAddresses) {
   EXPECT_EQ(report.diagnostics.front().section_offset, 24u);
 }
 
+TEST(WaitcheckTest, CdnaLdsDmaChecksTheEffectiveDsAddress) {
+  for (uint32_t offset : {0u, 4u, 8u}) {
+    SCOPED_TRACE(offset);
+    const auto image = waitcheck_test::make_gfx_code_object(
+        {0xbefc0080u, 0x7e0602c4u,          // s_mov_b32 m0, 0; v_mov_b32 v3, -4
+         0xdca88000u, 0x00000002u,          // global_load_lds_dword v2, s[0:1]
+         0xd86c0000u | offset, 0x01000003u, // ds_read_b32 v1, v3 offset:N
+         0xbf810000u},                      // s_endpgm
+        EF_AMDGPU_MACH_AMDGCN_GFX942);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts(object, IsaFamily::Cdna3);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    ASSERT_EQ(report.diagnostics.size(), offset == 4 ? 1u : 0u) << diagnostic_summary(report);
+    if (offset == 4) {
+      EXPECT_EQ(report.diagnostics.front().access, WaitcheckAccessKind::MemoryOrder);
+      EXPECT_EQ(report.diagnostics.front().required_count, 0u);
+    }
+  }
+}
+
 // Counter-parity fixtures retain final-ISA shapes from LLVM's
 // waitcnt-overflow.mir, waitcnt-flat.ll, waitcnt-sample-{out-order,waw}.mir,
 // waitcnt-bvh.mir, waitcnt-gfx1250.mir, lds-direct-hazards-gfx12.mir,
