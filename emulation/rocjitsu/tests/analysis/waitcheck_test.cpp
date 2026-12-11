@@ -9933,7 +9933,26 @@ TEST(WaitcheckTest, Gfx950OverwrittenReturnPairLeavesIndirectJumpIncomplete) {
   const auto report = analyze_waitcnts_for_kernel(object, arch, 0);
   ASSERT_TRUE(report.supported) << report.analysis_error;
   EXPECT_FALSE(report.complete) << diagnostic_summary(report);
-  EXPECT_NE(report.analysis_error.find("incomplete control flow"), std::string::npos)
+  EXPECT_NE(report.analysis_error.find("(unresolved target of s_setpc_b64)"), std::string::npos)
+      << report.analysis_error;
+}
+
+TEST(WaitcheckTest, Gfx950IncompleteControlFlowNamesAnUnresolvedCall) {
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna4;
+  // The callee address in s[8:9] is not built in this code, as when a kernel
+  // calls through a function pointer loaded from memory.
+  const std::vector<uint32_t> program{
+      build_s_swappc_b64(30, 8, arch).value(),
+      build_s_endpgm(arch).value(),
+  };
+  const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX950);
+  const AmdGpuCodeObject object(image.data(), image.size());
+  const auto report = analyze_waitcnts_for_kernel(object, arch, 0);
+  ASSERT_TRUE(report.supported) << report.analysis_error;
+  EXPECT_FALSE(report.complete) << diagnostic_summary(report);
+  EXPECT_NE(report.analysis_error.find(
+                "incomplete control flow in .text+0x0 (unresolved target of s_swappc_b64)"),
+            std::string::npos)
       << report.analysis_error;
 }
 

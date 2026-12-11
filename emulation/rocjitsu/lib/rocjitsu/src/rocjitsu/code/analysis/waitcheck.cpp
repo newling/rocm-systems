@@ -467,6 +467,26 @@ bool needs_indirect_call_target(const BasicBlock &block) {
   return targets.empty() || std::ranges::any_of(targets, &IndirectCallFixup::source_incomplete);
 }
 
+// Explains an incomplete-coverage error, so a user can tell an unresolved
+// indirect call apart from code that runs past the analyzed section.
+std::string describe_missing_successor(const BasicBlock &block, const Instruction *term) {
+  const std::string instruction = term ? std::string(term->mnemonic()) : "the block";
+  switch (block.successor_issue()) {
+  case BasicBlock::SuccessorIssue::IndirectControlFlow:
+    return "unresolved target of " + instruction;
+  case BasicBlock::SuccessorIssue::MissingBranchTarget:
+    return "branch target of " + instruction + " is outside the analyzed code";
+  case BasicBlock::SuccessorIssue::MissingCallTarget:
+    return "call target of " + instruction + " is outside the analyzed code";
+  case BasicBlock::SuccessorIssue::MissingCallContinuation:
+    return "no return continuation after " + instruction;
+  case BasicBlock::SuccessorIssue::MissingFallthrough:
+  case BasicBlock::SuccessorIssue::None:
+    break;
+  }
+  return "execution can continue past " + instruction;
+}
+
 bool has_closed_device_transfers(const BasicBlock &block) {
   if (block.successor_issue() == BasicBlock::SuccessorIssue::None) {
     return true;
@@ -1000,6 +1020,7 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
   }
 
   std::optional<uint64_t> missing_successor;
+  std::string missing_successor_detail;
   for (size_t work_index = 0; work_index < expansion_worklist.size(); ++work_index) {
     const size_t node_index = expansion_worklist[work_index];
     const AnalysisNodeKey node_key = analysis_node_keys[node_index];
@@ -1243,6 +1264,7 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
         (block.has_implicit_terminator() ||
          block.successor_issue() == BasicBlock::SuccessorIssue::MissingFallthrough)) {
       missing_successor = block.end_offset();
+      missing_successor_detail = "execution can continue past the end of " + section_name;
     }
     if (!missing_successor && block.successor_issue() != BasicBlock::SuccessorIssue::None) {
       const auto &fixups = block.static_indirect_call_fixups();
@@ -1254,6 +1276,7 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
           block.end_offset() == text_size && term && !term->is_branch();
       if (!recovered && !end_of_region) {
         missing_successor = term ? term->src_loc() : block.start_offset();
+        missing_successor_detail = describe_missing_successor(block, term);
       }
     }
     for (const BasicBlock *successor : block.successors()) {
@@ -1710,7 +1733,7 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
     report_.complete = false;
     std::ostringstream message;
     message << "incomplete control flow in " << section_name << "+0x" << std::hex
-            << *missing_successor;
+            << *missing_successor << " (" << missing_successor_detail << ')';
     report_.analysis_error = message.str();
   }
 }
