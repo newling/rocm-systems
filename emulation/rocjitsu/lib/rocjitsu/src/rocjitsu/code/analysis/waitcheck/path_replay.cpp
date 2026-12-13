@@ -8,6 +8,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_lane.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 
 #include <algorithm>
@@ -1158,7 +1159,7 @@ std::optional<bool> Analyzer::physical_lane_witness(const Instruction &inst, Lan
 // Follow only the existence of one shared lane, so unrelated branch predicates
 // and partial waits cannot multiply the cost of proving the full drain.
 bool Analyzer::guarded_tensor_drain(uint64_t producer, uint64_t consumer,
-                                    std::span<const size_t> consumers) {
+                                    std::span<const size_t> consumers, rocjitsu::IsaFamily arch) {
   if (!current_kernel_ || wavefront_size_ != 32 || !current_kernel_->min_sgprs ||
       source_allocation_may_change_ || track_gpr_index_ || cfg_has_unknown_successor_) {
     return false;
@@ -1179,14 +1180,15 @@ bool Analyzer::guarded_tensor_drain(uint64_t producer, uint64_t consumer,
   // Count every tensor issue so all producers at this join share the proof.
   const auto [found, inserted] = tensor_drain_cache_.try_emplace(consumer, false);
   if (inserted) {
-    found->second = prove_tensor_drain(consumer, std::nullopt);
+    found->second = prove_tensor_drain(consumer, std::nullopt, arch);
   }
   // An outstanding operation need not conflict with this consumer.
   // Keep the producer-specific proof if another arm can leave work pending.
-  return found->second || prove_tensor_drain(consumer, producer);
+  return found->second || prove_tensor_drain(consumer, producer, arch);
 }
 
-bool Analyzer::prove_tensor_drain(uint64_t consumer, std::optional<uint64_t> producer) const {
+bool Analyzer::prove_tensor_drain(uint64_t consumer, std::optional<uint64_t> producer,
+                                  rocjitsu::IsaFamily arch) const {
   const auto tensor = uint64_t{1} << counter_index(WaitCounterKind::Tensor);
   using Slot = std::optional<uint16_t>;
   // The guard is a known nonempty intersection of a scalar mask with EXEC,
@@ -1295,8 +1297,11 @@ bool Analyzer::prove_tensor_drain(uint64_t consumer, std::optional<uint64_t> pro
       if (op == "s_and_b32") {
         const auto *dst = inst.dst_operand(0);
         through_vcc = low_selector(dst, amdgpu::kVccSelectorFirst);
+        // A discarded result still sets SCC from the AND.
+        const bool discard = dst->has_register_selector() &&
+                             amdgpu::scalar_selector_is_null(arch, dst->encoding_value());
         tested.reset();
-        if (through_vcc || scalar(dst)) {
+        if (through_vcc || discard || scalar(dst)) {
           for (unsigned i = 0; i < 2; ++i) {
             if (low_selector(inst.src_operand(i), amdgpu::kExecSelectorFirst)) {
               tested = scalar(inst.src_operand(1 - i));
@@ -1573,7 +1578,7 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
   }
 
   if (event.counter == WaitCounterKind::Tensor && !before_target && !weakened &&
-      guarded_tensor_drain(event.section_offset, consumer_offset, consumer_block_indices)) {
+      guarded_tensor_drain(event.section_offset, consumer_offset, consumer_block_indices, arch)) {
     return feasible_path_cache_[cache_key] = false;
   }
 

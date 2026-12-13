@@ -811,9 +811,10 @@ private:
     return {covers_empty ? index(dst) : std::nullopt};
   }
 
-  bool guarded_tensor_drain(uint64_t producer, uint64_t consumer,
-                            std::span<const size_t> consumers);
-  bool prove_tensor_drain(uint64_t consumer, std::optional<uint64_t> producer) const;
+  bool guarded_tensor_drain(uint64_t producer, uint64_t consumer, std::span<const size_t> consumers,
+                            rocjitsu::IsaFamily arch);
+  bool prove_tensor_drain(uint64_t consumer, std::optional<uint64_t> producer,
+                          rocjitsu::IsaFamily arch) const;
   std::unordered_map<uint64_t, bool> tensor_drain_cache_;
   void update_path_masks(PathMasks &masks, const CfgInstructionView &view,
                          const ScalarConstraints &facts, uint32_t wave_size, bool track_exec_source,

@@ -3224,14 +3224,19 @@ TEST(WaitcheckTest, Gfx1250SavedMaskCanGuardTensorDrainBeforeBarrier) {
     WeakWait,
     LateWrite,
     DrainedWrite,
-    NarrowAgain
+    NarrowAgain,
+    DiscardTests,
+    DiscardTestsAndClobber
   };
   for (auto variant : {Variant::Intact, Variant::MaskWrite, Variant::SavedWrite, Variant::WeakWait,
-                       Variant::LateWrite, Variant::DrainedWrite, Variant::NarrowAgain}) {
+                       Variant::LateWrite, Variant::DrainedWrite, Variant::NarrowAgain,
+                       Variant::DiscardTests, Variant::DiscardTestsAndClobber}) {
     SCOPED_TRACE(static_cast<int>(variant));
+    const bool discard =
+        variant == Variant::DiscardTests || variant == Variant::DiscardTestsAndClobber;
     std::vector<uint32_t> code = {
-        0x8b1e7e14u, // s_and_b32 s30, s20, exec_lo
-        0xbfa1000au, // s_cbranch_scc0 end
+        discard ? 0x8b7c7e14u : 0x8b1e7e14u, // s_and_b32 null/s30, s20, exec_lo
+        0xbfa1000au,                         // s_cbranch_scc0 end
     };
     if (variant == Variant::LateWrite || variant == Variant::DrainedWrite) {
       // A scalar load can change s20 between tests even after an overwrite.
@@ -3245,7 +3250,7 @@ TEST(WaitcheckTest, Gfx1250SavedMaskCanGuardTensorDrainBeforeBarrier) {
     }
     append_tensor_load_to_lds(code);
     code.push_back(0xbe982015u); // s_and_saveexec_b32 s24, s21
-    if (variant == Variant::MaskWrite) {
+    if (variant == Variant::MaskWrite || variant == Variant::DiscardTestsAndClobber) {
       code.push_back(0xbe940016u); // s_mov_b32 s20, s22
     } else if (variant == Variant::SavedWrite) {
       code.push_back(0xbe980016u); // s_mov_b32 s24, s22
@@ -3257,8 +3262,8 @@ TEST(WaitcheckTest, Gfx1250SavedMaskCanGuardTensorDrainBeforeBarrier) {
     } else {
       code.push_back(0x8c7e187eu); // s_or_b32 exec_lo, exec_lo, s24
     }
-    code.push_back(0x8b6a147eu); // s_and_b32 vcc_lo, exec_lo, s20
-    code.push_back(0xbfa30001u); // s_cbranch_vccz barrier
+    code.push_back(discard ? 0x8b7c147eu : 0x8b6a147eu); // s_and_b32 null/vcc_lo, exec_lo, s20
+    code.push_back(discard ? 0xbfa10001u : 0xbfa30001u); // s_cbranch_scc0/vccz barrier
     append_inst(code, s_wait_tensorcnt(variant == Variant::WeakWait ? 1 : 0));
     append_inst(code, sopp(20, 0xffff)); // s_barrier_wait
     append_inst(code, s_endpgm());
@@ -3268,7 +3273,8 @@ TEST(WaitcheckTest, Gfx1250SavedMaskCanGuardTensorDrainBeforeBarrier) {
     const bool warned = std::ranges::any_of(report.diagnostics, [](const auto &diagnostic) {
       return diagnostic.counter == WaitCounterKind::Tensor;
     });
-    EXPECT_EQ(warned, variant != Variant::Intact && variant != Variant::DrainedWrite)
+    EXPECT_EQ(warned, variant != Variant::Intact && variant != Variant::DrainedWrite &&
+                          variant != Variant::DiscardTests)
         << diagnostic_summary(report);
   }
 }
