@@ -755,6 +755,7 @@ private:
   [[nodiscard]] static std::optional<uint32_t> path_dword(const Operand *op,
                                                           const ScalarConstraints &facts);
   [[nodiscard]] static bool low_selector(const Operand *op, uint32_t selector);
+  [[nodiscard]] static const Operand *exec_and_mask_operand(const Instruction &inst);
   struct ExecPartitionUpdate {
     std::optional<uint16_t> nonzero_if_empty = std::nullopt;
     bool restores_exec = false;
@@ -810,6 +811,30 @@ private:
     // writes D = E, E' = A & ~E. Both outputs can be zero only if E = A = 0.
     return {covers_empty ? index(dst) : std::nullopt};
   }
+
+  struct SavedExecIntersection {
+    // This scalar mask intersects EXEC, or an earlier EXEC in saved_exec.
+    std::optional<uint16_t> nonzero_mask;
+    std::optional<uint16_t> saved_exec;
+    uint64_t scalar_pending_counters = 0;
+    std::set<uint16_t> scalar_pending_sgprs;
+    auto operator<=>(const SavedExecIntersection &) const = default;
+  };
+  struct ExecIntersectionTest {
+    uint16_t mask;
+    bool through_vcc;
+  };
+  struct ExecIntersectionEdge {
+    bool feasible = true;
+    std::optional<uint16_t> nonzero_mask = std::nullopt;
+  };
+  [[nodiscard]] bool update_saved_exec_intersection(SavedExecIntersection &facts,
+                                                    std::optional<ExecIntersectionTest> &test,
+                                                    const CfgInstructionView &view,
+                                                    rocjitsu::IsaFamily arch) const;
+  [[nodiscard]] static ExecIntersectionEdge
+  exec_intersection_edge(const SavedExecIntersection &facts, const ExecIntersectionTest &test,
+                         const CfgInstructionView &terminator, uint64_t successor);
 
   bool guarded_tensor_drain(uint64_t producer, uint64_t consumer, std::span<const size_t> consumers,
                             rocjitsu::IsaFamily arch);

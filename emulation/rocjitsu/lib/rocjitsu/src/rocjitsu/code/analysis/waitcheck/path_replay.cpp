@@ -563,6 +563,32 @@ bool Analyzer::low_selector(const Operand *op, uint32_t selector) {
   return op && op->has_register_selector() && op->encoding_value() == static_cast<int>(selector);
 }
 
+const Operand *Analyzer::exec_and_mask_operand(const Instruction &inst) {
+  if (inst.mnemonic() != "s_and_b32") {
+    return nullptr;
+  }
+  const auto *first = inst.src_operand(0);
+  const auto *second = inst.src_operand(1);
+  if (low_selector(first, amdgpu::kExecSelectorFirst)) {
+    return second;
+  }
+  return low_selector(second, amdgpu::kExecSelectorFirst) ? first : nullptr;
+}
+
+// Retire older writes before adding the new destinations. The destination set
+// stays conservative until every counter that may still write has drained.
+static bool update_pending_scalar_results(const CfgInstructionView &view, uint64_t &counters,
+                                          std::set<uint16_t> &sgprs) {
+  counters &= ~view.zero_wait_counters;
+  const bool drained = counters == 0;
+  if (drained) {
+    sgprs.clear();
+  }
+  counters |= view.issued_scalar_result_counters;
+  sgprs.insert(view.scalar_result_dest_sgprs.begin(), view.scalar_result_dest_sgprs.end());
+  return drained;
+}
+
 void Analyzer::update_path_masks(PathMasks &masks, const CfgInstructionView &view,
                                  const ScalarConstraints &facts, uint32_t wave_size,
                                  bool track_exec_source, bool writes_only_sgpr,
@@ -654,17 +680,12 @@ void Analyzer::update_path_masks(PathMasks &masks, const CfgInstructionView &vie
     masks.scalar_pending_unknown = true;
     return;
   }
-  masks.scalar_pending_counters &= ~view.zero_wait_counters;
-  if (masks.scalar_pending_counters == 0) {
-    masks.scalar_pending_sgprs.clear();
+  if (update_pending_scalar_results(view, masks.scalar_pending_counters,
+                                    masks.scalar_pending_sgprs)) {
     masks.scalar_pending_exec = false;
     masks.scalar_pending_vcc = false;
     masks.scalar_pending_scc = false;
     masks.scalar_pending_unknown = false;
-  }
-  masks.scalar_pending_counters |= view.issued_scalar_result_counters;
-  for (uint16_t reg : view.scalar_result_dest_sgprs) {
-    masks.scalar_pending_sgprs.insert(reg);
   }
   masks.scalar_pending_exec |= view.scalar_result_dest_exec;
   masks.scalar_pending_vcc |= view.scalar_result_dest_vcc;
@@ -734,6 +755,7 @@ void Analyzer::update_path_masks(PathMasks &masks, const CfgInstructionView &vie
   std::optional<bool> and_exec_result;
   bool and_exec_relation = false;
   std::optional<ExecIntersection> tested;
+  const auto *and_mask = exec_and_mask_operand(inst);
   // An unprivileged TTMP destination can suppress even the SCC update.
   // Derive a branch outcome only from an unconditional write to an
   // allocated SGPR, VCC_LO or EXEC_LO.
@@ -745,36 +767,29 @@ void Analyzer::update_path_masks(PathMasks &masks, const CfgInstructionView &vie
     const auto reg = dst ? dst->to_register_ref() : std::nullopt;
     return reg && reg->cls == RegClass::SGPR && reg->width == 1 && reg->index < allocated_sgprs;
   };
-  if (wave_size == 32 && !masks.scalar_pending_exec && !masks.scalar_pending_unknown &&
-      inst.mnemonic() == "s_and_b32" && writes_mask()) {
-    for (unsigned i = 0; i < 2; ++i) {
-      if (!low_selector(inst.src_operand(i), amdgpu::kExecSelectorFirst) ||
-          path_operand_has_pending_scalar_result(inst.src_operand(1 - i), masks)) {
-        continue;
-      }
-      const auto mask = path_dword(inst.src_operand(1 - i), facts);
-      if (masks.exec == false || mask == 0) {
-        and_exec_result = false;
-      } else if (mask == UINT32_MAX) {
-        and_exec_result = masks.exec;
-        and_exec_relation = !masks.exec.has_value();
-      } else if (track_saved_exec && rdna1_saved_exec_enabled_ && !masks.scalar_pending_scc &&
-                 !masks.pending_scc_write_counters && dst) {
-        const auto source = inst.src_operand(1 - i)->to_register_ref();
-        const auto result = dst->to_register_ref();
-        if (source && source->cls == RegClass::SGPR && source->width == 1 &&
-            source->index < allocated_sgprs && result && result->cls == RegClass::SGPR &&
-            result->width == 1 && result->index < allocated_sgprs) {
-          // Read the old mask before replacing an aliased destination.
-          auto found =
-              std::ranges::find(masks.intersections, source->index, &ExecIntersection::sgpr);
-          if (found != masks.intersections.end()) {
-            and_exec_result = found->nonzero;
-          }
-          // Replacing the source by (source & EXEC) preserves its
-          // intersection with the same EXEC.
-          tested = ExecIntersection{source->index, and_exec_result};
+  if (and_mask && wave_size == 32 && !masks.scalar_pending_exec && !masks.scalar_pending_unknown &&
+      writes_mask() && !path_operand_has_pending_scalar_result(and_mask, masks)) {
+    const auto mask = path_dword(and_mask, facts);
+    if (masks.exec == false || mask == 0) {
+      and_exec_result = false;
+    } else if (mask == UINT32_MAX) {
+      and_exec_result = masks.exec;
+      and_exec_relation = !masks.exec.has_value();
+    } else if (track_saved_exec && rdna1_saved_exec_enabled_ && !masks.scalar_pending_scc &&
+               !masks.pending_scc_write_counters && dst) {
+      const auto source = and_mask->to_register_ref();
+      const auto result = dst->to_register_ref();
+      if (source && source->cls == RegClass::SGPR && source->width == 1 &&
+          source->index < allocated_sgprs && result && result->cls == RegClass::SGPR &&
+          result->width == 1 && result->index < allocated_sgprs) {
+        // Read the old mask before replacing an aliased destination.
+        auto found = std::ranges::find(masks.intersections, source->index, &ExecIntersection::sgpr);
+        if (found != masks.intersections.end()) {
+          and_exec_result = found->nonzero;
         }
+        // Replacing the source by (source & EXEC) preserves its
+        // intersection with the same EXEC.
+        tested = ExecIntersection{source->index, and_exec_result};
       }
     }
   }
@@ -802,10 +817,7 @@ void Analyzer::update_path_masks(PathMasks &masks, const CfgInstructionView &vie
     // The lanes in (EXEC & mask) are a subset of EXEC even when mask is
     // unknown. A nonempty VCC branch therefore proves active EXEC.
     masks.vcc_subset_exec = tracks_result && !masks.scalar_pending_vcc &&
-                            !masks.scalar_pending_exec && !masks.scalar_pending_unknown &&
-                            inst.mnemonic() == "s_and_b32" &&
-                            (low_selector(inst.src_operand(0), amdgpu::kExecSelectorFirst) ||
-                             low_selector(inst.src_operand(1), amdgpu::kExecSelectorFirst));
+                            !masks.scalar_pending_exec && !masks.scalar_pending_unknown && and_mask;
   }
   if (view.invalidates_scc && !is_scc_conditional_branch(inst.mnemonic())) {
     masks.scc = masks.scalar_pending_scc ? std::nullopt : and_exec_result;
@@ -1155,6 +1167,107 @@ std::optional<bool> Analyzer::physical_lane_witness(const Instruction &inst, Lan
   return unknown ? std::nullopt : std::optional<bool>{false};
 }
 
+bool Analyzer::update_saved_exec_intersection(SavedExecIntersection &facts,
+                                              std::optional<ExecIntersectionTest> &test,
+                                              const CfgInstructionView &view,
+                                              rocjitsu::IsaFamily arch) const {
+  const auto &inst = *view.instruction;
+  const auto op = inst.mnemonic();
+  if ((inst.is_vskip_affected() && view.vector_skip != false) || (inst.flags() & INDIRECT_CALL) ||
+      op.starts_with("s_call") || op.starts_with("s_swappc") || op.starts_with("s_setpc") ||
+      op.starts_with("s_set_pc") || op.starts_with("s_rfe") || op.starts_with("s_trap") ||
+      op.find("movrel") != std::string_view::npos) {
+    return false;
+  }
+  if (view.scalar_result_dest_exec || view.scalar_result_dest_scc || view.scalar_result_dest_vcc ||
+      view.scalar_result_dest_unknown) {
+    return false;
+  }
+  update_pending_scalar_results(view, facts.scalar_pending_counters, facts.scalar_pending_sgprs);
+  const auto scalar = [&](const Operand *operand) -> std::optional<uint16_t> {
+    const auto reg = operand ? operand->to_register_ref() : std::nullopt;
+    if (reg && reg->cls == RegClass::SGPR && reg->width == 1 &&
+        reg->index < current_kernel_->min_sgprs && reg->index < amdgpu::kVccSelectorFirst &&
+        !facts.scalar_pending_sgprs.contains(reg->index)) {
+      return reg->index;
+    }
+    return {};
+  };
+  if (facts.nonzero_mask || test) {
+    const auto &defs = path_scalar_defs_.at(&inst);
+    const auto clobbered = [&](uint16_t reg) {
+      return facts.scalar_pending_sgprs.contains(reg) || std::ranges::find(defs, reg) != defs.end();
+    };
+    if ((facts.nonzero_mask && clobbered(*facts.nonzero_mask)) ||
+        (facts.saved_exec && clobbered(*facts.saved_exec))) {
+      facts.nonzero_mask.reset();
+      facts.saved_exec.reset();
+    }
+    if (test && clobbered(test->mask)) {
+      test.reset();
+    }
+  }
+  if (test && (view.invalidates_exec ||
+               (test->through_vcc ? view.invalidates_vcc_condition
+                                  : view.invalidates_scc && !is_scc_conditional_branch(op)))) {
+    test.reset();
+  }
+  // Restoring even a superset of the saved lanes preserves nonemptiness.
+  if (view.invalidates_exec && facts.nonzero_mask) {
+    if (!facts.saved_exec) {
+      if (saves_old_exec_b32(op)) {
+        facts.saved_exec = scalar(inst.dst_operand(0));
+      }
+      if (!facts.saved_exec) {
+        facts.nonzero_mask.reset();
+      }
+    } else if ((op == "s_mov_b32" || op == "s_or_b32") &&
+               low_selector(inst.dst_operand(0), amdgpu::kExecSelectorFirst)) {
+      for (int i = 0; i < inst.num_src_operands(); ++i) {
+        if (scalar(inst.src_operand(i)) == facts.saved_exec) {
+          facts.saved_exec.reset();
+          break;
+        }
+      }
+    }
+  }
+  if (op == "s_and_b32") {
+    test.reset();
+    if (auto mask = scalar(exec_and_mask_operand(inst))) {
+      const auto *dst = inst.dst_operand(0);
+      const bool through_vcc = low_selector(dst, amdgpu::kVccSelectorFirst);
+      // A discarded result still sets SCC from the AND.
+      const bool discard = dst && dst->has_register_selector() &&
+                           amdgpu::scalar_selector_is_null(arch, dst->encoding_value());
+      if (through_vcc || discard || scalar(dst)) {
+        test = ExecIntersectionTest{*mask, through_vcc};
+      }
+    }
+  }
+  return true;
+}
+
+Analyzer::ExecIntersectionEdge
+Analyzer::exec_intersection_edge(const SavedExecIntersection &facts,
+                                 const ExecIntersectionTest &test,
+                                 const CfgInstructionView &terminator, uint64_t successor) {
+  const auto &branch = *terminator.instruction;
+  const auto name = branch.mnemonic();
+  const auto delta = branch.branch_offset_bytes();
+  const auto fallthrough = terminator.section_offset + branch.size();
+  const bool matches =
+      test.through_vcc ? mask_branch_class(name) == RegClass::VCC : is_scc_conditional_branch(name);
+  if (!matches || !delta || !*delta ||
+      (successor != fallthrough && successor != fallthrough + *delta)) {
+    return {};
+  }
+  const bool nonzero = (successor != fallthrough) == (name.ends_with("nz") || name.ends_with("1"));
+  if (nonzero) {
+    return {.nonzero_mask = test.mask};
+  }
+  return {.feasible = facts.nonzero_mask != test.mask || facts.saved_exec.has_value()};
+}
+
 // A mask can protect both an unconditional tensor issue and a later zero wait.
 // Follow only the existence of one shared lane, so unrelated branch predicates
 // and partial waits cannot multiply the cost of proving the full drain.
@@ -1190,15 +1303,17 @@ bool Analyzer::guarded_tensor_drain(uint64_t producer, uint64_t consumer,
 bool Analyzer::prove_tensor_drain(uint64_t consumer, std::optional<uint64_t> producer,
                                   rocjitsu::IsaFamily arch) const {
   const auto tensor = uint64_t{1} << counter_index(WaitCounterKind::Tensor);
-  using Slot = std::optional<uint16_t>;
-  // The guard is a known nonempty intersection of a scalar mask with EXEC,
-  // or with an earlier EXEC held in the saved register.
-  using State = std::tuple<size_t, bool, Slot, Slot, uint64_t, std::set<uint16_t>>;
+  struct State {
+    size_t block;
+    bool pending = false;
+    SavedExecIntersection mask_facts;
+    auto operator<=>(const State &) const = default;
+  };
   std::vector<State> work;
   std::set<State> seen;
-  for (size_t b = 0; b < cfg_views_.size(); ++b) {
-    if (cfg_views_[b].is_entry) {
-      work.emplace_back(b, false, Slot{}, Slot{}, 0, std::set<uint16_t>{});
+  for (size_t block = 0; block < cfg_views_.size(); ++block) {
+    if (cfg_views_[block].is_entry) {
+      work.push_back({.block = block, .mask_facts = {}});
     }
   }
   if (work.empty()) {
@@ -1212,131 +1327,42 @@ bool Analyzer::prove_tensor_drain(uint64_t consumer, std::optional<uint64_t> pro
     if (!seen.insert(state).second) {
       continue;
     }
-    auto &[b, pending, guard, saved, delayed, destinations] = state;
-    const auto &block = cfg_views_[b];
-    auto scalar = [&](const Operand *op) -> Slot {
-      const auto reg = op ? op->to_register_ref() : std::nullopt;
-      if (reg && reg->cls == RegClass::SGPR && reg->width == 1 &&
-          reg->index < current_kernel_->min_sgprs && reg->index < amdgpu::kVccSelectorFirst &&
-          !destinations.contains(reg->index)) {
-        return reg->index;
-      }
-      return {};
-    };
-    // Only recognize an AND and its conditional branch in the same block.
-    Slot tested;
-    bool through_vcc = false;
-    for (const auto &v : block.instructions) {
-      if (++visits > kMaxInstructions || (pending && v.section_offset == consumer)) {
+    const auto &block = cfg_views_[state.block];
+    // Match a condition-setting instruction and its branch within one block.
+    std::optional<ExecIntersectionTest> test;
+    for (const auto &view : block.instructions) {
+      if (++visits > kMaxInstructions || (state.pending && view.section_offset == consumer)) {
         return false;
       }
-      if (v.zero_wait_counters & tensor) {
-        pending = false;
+      if (view.zero_wait_counters & tensor) {
+        state.pending = false;
       }
-      if ((v.issued_counters & tensor) && (!producer || v.section_offset == *producer)) {
-        pending = true;
+      if ((view.issued_counters & tensor) && (!producer || view.section_offset == *producer)) {
+        state.pending = true;
       }
-      const auto &inst = *v.instruction;
-      const auto op = inst.mnemonic();
-      if ((inst.is_vskip_affected() && v.vector_skip != false) || (inst.flags() & INDIRECT_CALL) ||
-          op.starts_with("s_call") || op.starts_with("s_swappc") || op.starts_with("s_setpc") ||
-          op.starts_with("s_set_pc") || op.starts_with("s_rfe") || op.starts_with("s_trap") ||
-          op.find("movrel") != std::string_view::npos) {
+      if (!update_saved_exec_intersection(state.mask_facts, test, view, arch)) {
         return false;
-      }
-      // A load may arrive after a later synchronous write to the same
-      // SGPR. Keep its destinations ineligible until a full drain.
-      if (v.scalar_result_dest_exec || v.scalar_result_dest_scc || v.scalar_result_dest_vcc ||
-          v.scalar_result_dest_unknown) {
-        return false;
-      }
-      delayed &= ~v.zero_wait_counters;
-      if (!delayed) {
-        destinations.clear();
-      }
-      delayed |= v.issued_scalar_result_counters;
-      destinations.insert(v.scalar_result_dest_sgprs.begin(), v.scalar_result_dest_sgprs.end());
-      if (guard || tested) {
-        const auto &defs = path_scalar_defs_.at(&inst);
-        const auto clobbered = [&](Slot slot) {
-          return slot &&
-                 (destinations.contains(*slot) || std::ranges::find(defs, *slot) != defs.end());
-        };
-        if (clobbered(guard) || clobbered(saved)) {
-          guard.reset();
-          saved.reset();
-        }
-        if (clobbered(tested)) {
-          tested.reset();
-        }
-      }
-      if (v.invalidates_exec ||
-          (through_vcc ? v.invalidates_vcc_condition
-                       : v.invalidates_scc && !is_scc_conditional_branch(op))) {
-        tested = {};
-      }
-      // Restoring even a superset of the saved lanes preserves nonemptiness.
-      if (v.invalidates_exec && guard) {
-        if (!saved) {
-          if (saves_old_exec_b32(op)) {
-            saved = scalar(inst.dst_operand(0));
-          }
-          if (!saved) {
-            guard = {};
-          }
-        } else if ((op == "s_mov_b32" || op == "s_or_b32") &&
-                   low_selector(inst.dst_operand(0), amdgpu::kExecSelectorFirst)) {
-          for (int i = 0; i < inst.num_src_operands(); ++i) {
-            if (scalar(inst.src_operand(i)) == saved) {
-              saved.reset();
-              break;
-            }
-          }
-        }
-      }
-      if (op == "s_and_b32") {
-        const auto *dst = inst.dst_operand(0);
-        through_vcc = low_selector(dst, amdgpu::kVccSelectorFirst);
-        // A discarded result still sets SCC from the AND.
-        const bool discard = dst->has_register_selector() &&
-                             amdgpu::scalar_selector_is_null(arch, dst->encoding_value());
-        tested.reset();
-        if (through_vcc || discard || scalar(dst)) {
-          for (unsigned i = 0; i < 2; ++i) {
-            if (low_selector(inst.src_operand(i), amdgpu::kExecSelectorFirst)) {
-              tested = scalar(inst.src_operand(1 - i));
-            }
-          }
-        }
       }
     }
-    for (size_t next : block.successors) {
-      Slot fact = guard;
-      Slot backup = saved;
-      if (tested) {
-        const auto &last = block.instructions.back();
-        const auto &branch = *last.instruction;
-        const auto name = branch.mnemonic();
-        const auto delta = branch.branch_offset_bytes();
-        const auto fall = last.section_offset + branch.size();
-        const auto dest = cfg_views_[next].block->start_offset();
-        if ((through_vcc ? mask_branch_class(name) == RegClass::VCC
-                         : is_scc_conditional_branch(name)) &&
-            delta && *delta && (dest == fall || dest == fall + *delta)) {
-          const bool nonempty = (dest != fall) == (name.ends_with("nz") || name.ends_with("1"));
-          if (!nonempty && guard == tested && !saved) {
-            continue;
-          }
-          if (nonempty && (!pending || !guard)) {
-            fact = tested;
-            backup.reset();
-          }
-        }
+    for (size_t successor : block.successors) {
+      const auto edge =
+          test ? exec_intersection_edge(state.mask_facts, *test, block.instructions.back(),
+                                        cfg_views_[successor].block->start_offset())
+               : ExecIntersectionEdge{};
+      if (!edge.feasible) {
+        continue;
       }
       if (work.size() + seen.size() >= kMaxInstructions) {
         return false;
       }
-      work.emplace_back(next, pending, fact, backup, delayed, destinations);
+      auto next = state;
+      next.block = successor;
+      // Prefer the earlier guard while an operation is pending.
+      if (edge.nonzero_mask && (!state.pending || !next.mask_facts.nonzero_mask)) {
+        next.mask_facts.nonzero_mask = edge.nonzero_mask;
+        next.mask_facts.saved_exec.reset();
+      }
+      work.push_back(std::move(next));
     }
   }
   return true;
