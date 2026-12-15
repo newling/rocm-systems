@@ -6,6 +6,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- Race plugin option `lds_flush`: on CDNA 5, report a tensor or asynchronous
+  copy of LDS bytes stored by an earlier DS or FLAT write, when no LDS flush is
+  ordered between the write and the copy. See [LDS flush reporting](docs/race-detector.md#lds-flush-reporting).
+
 ### Changed
 - Simulator and DBT guest configs now require a top-level `"config_version": 1`.
   Unversioned files are rejected, including separate simulator files referenced
