@@ -1269,7 +1269,8 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     if (flush_write) {
       // The aligned dword updated by every lane of a DS atomic, if all update one dword.
       std::optional<int> dword;
-      bool one_dword = numAddressSets == 1 && inst.data()->tag() == amdgpu::LOCAL_MEM;
+      bool one_dword =
+          numAddressSets == 1 && access.decoded_space == amdgpu::DecodedMemorySpace::LOCAL;
       int lanes = 0;
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         if (laneBytes[0][lane] == 0) {

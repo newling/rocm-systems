@@ -14705,6 +14705,34 @@ TEST_F(LdsFlushTest, SixLaneAddIsNotAFlush) {
   EXPECT_EQ(reports(0), 2u);
 }
 
+TEST_F(LdsFlushTest, FlatOrRoutedToLdsIsAWriteNotAFlush) {
+  ds_write(0, 32);
+  wait_dscnt(0);
+  constexpr uint64_t kExec = 0x3f;
+  waves[0]->pc += 16;
+  auto state = std::make_unique<VectorMemState>(LOCAL_MEM);
+  state->elem_size = sizeof(uint32_t);
+  state->num_elems = 1;
+  state->is_load = false;
+  state->atomic_op = AtomicOp::OR;
+  state->wf_size = waves[0]->wf_size();
+  state->exec_mask = state->lane_mask = kExec;
+  state->per_lane_addr.fill(kFlushAddress);
+  TestMemoryInstruction inst(std::move(state),
+                             {{WaitCounterType::STORECNT, MemoryCompletionClass::VMEM},
+                              {WaitCounterType::DSCNT, MemoryCompletionClass::LDS}},
+                             /*exec_masked=*/true, "flat_atomic_or_b32");
+  auto access = local_access(kExec);
+  access.decoded_space = DecodedMemorySpace::FLAT;
+  access.normalized_to_local = true;
+  access.flat_local_lane_mask = kExec;
+  issue(0, inst, access, kExec);
+  wait_storecnt(0, 0);
+  wait_dscnt(0);
+  tensor_store(0, {{.address = 32, .bytes = 4}, {.address = kFlushAddress, .bytes = 4}});
+  EXPECT_EQ(reports(0), 2u);
+}
+
 TEST_F(LdsFlushTest, SixLane64BitAtomicIsNotAFlush) {
   ds_write(0, 32);
   wait_dscnt(0);
