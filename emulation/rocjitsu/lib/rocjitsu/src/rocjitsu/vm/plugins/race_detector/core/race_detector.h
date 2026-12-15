@@ -273,7 +273,7 @@ public:
         waveCount(),
         [this](WaveId accessor, EventId event) { return ldsAccessOrderedBefore(accessor, event); },
         [this](EventId event) {
-          return !events_.contains(event) || events_.status(event) != EventStatus::ACTIVE;
+          return events_.contains(event) ? events_.status(event) : EventStatus::RETIRED;
         });
   }
   /// The flush tracker, or null when enableLdsFlush() was not called.

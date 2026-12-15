@@ -31,15 +31,15 @@ class LdsFlushTracker {
 public:
   /// Whether `event`, an LDS access, is ordered before an access by `accessor`.
   using OrderedBefore = std::function<bool(WaveId accessor, EventId event)>;
-  /// Whether `event` has completed for its own wave.
-  using Completed = std::function<bool(EventId event)>;
+  /// The status of a flush. Trimmed events have retired.
+  using Status = std::function<EventStatus(EventId event)>;
 
   /// An atomic with fewer active lanes is not a flush.
   static constexpr int kFlushLanes = 6;
 
-  LdsFlushTracker(int waves, OrderedBefore orderedBefore, Completed completed)
+  LdsFlushTracker(int waves, OrderedBefore orderedBefore, Status status)
       : waves_(static_cast<size_t>(waves)), orderedBefore_(std::move(orderedBefore)),
-        completed_(std::move(completed)) {}
+        status_(std::move(status)) {}
 
   /// @brief Record a DS or FLAT store or atomic to LDS.
   void recordWrite(WaveId wave, EventId event, const IntervalSet &bytes,
@@ -74,19 +74,17 @@ public:
       recordWrite(wave, event, bytes, instruction);
       return false;
     }
-    const int flush = static_cast<int>(flushes_.size());
-    flushes_.push_back({event, wave});
-    unreleased_.push_back(flush);
     for (size_t i = 0; i < waves_.size(); ++i) {
       const bool own = static_cast<int>(i) == wave.value;
       for (auto &write : waves_[i].writes) {
         // DS instructions of a wave issue in order, so the flush follows each
         // earlier write of its own wave; another wave's write must be ordered
         // before the flush.
-        if (coveredByWave(write, wave) || (!own && !orderedBefore_(wave, write.event))) {
+        if (std::ranges::find(write.flushes, wave, &Flush::wave) != write.flushes.end() ||
+            (!own && !orderedBefore_(wave, write.event))) {
           continue;
         }
-        write.flushes.push_back(flush);
+        write.flushes.push_back({event, wave});
       }
     }
     return true;
@@ -104,24 +102,30 @@ public:
   /// Returns the earlier writes with no flush ordered between them and the
   /// copy, one per writing instruction.
   std::vector<Finding> checkCopy(WaveId accessor, const IntervalSet &bytes) {
-    retireFlushes();
     std::vector<Finding> findings;
     for (size_t i = 0; i < waves_.size(); ++i) {
-      for (const auto &write : waves_[i].writes) {
-        const auto overlap = firstOverlap(write.bytes, bytes);
+      auto &writes = waves_[i].writes;
+      // The detector retires a completed DS event once every live wave has
+      // acquired it. No future copy needs the writes covered by that flush.
+      std::erase_if(writes, [&](const Write &write) {
+        return std::ranges::any_of(write.flushes, [&](const Flush &flush) {
+          return status_(flush.event) == EventStatus::RETIRED;
+        });
+      });
+      for (const auto &write : writes) {
         // A write by the copying wave is earlier once it has issued; a flush
         // must follow it even when no wait does.
-        if (!overlap ||
-            (static_cast<int>(i) != accessor.value && !orderedBefore_(accessor, write.event))) {
+        if (static_cast<int>(i) != accessor.value && !orderedBefore_(accessor, write.event)) {
           continue;
         }
-        if (std::ranges::any_of(write.flushes, [&](int flush) {
-              const EventId event = flushes_[static_cast<size_t>(flush)].event;
-              return completed_(event) && orderedBefore_(accessor, event);
+        if (std::ranges::any_of(write.flushes, [&](const Flush &flush) {
+              return status_(flush.event) != EventStatus::ACTIVE &&
+                     orderedBefore_(accessor, flush.event);
             })) {
           continue;
         }
-        if (std::ranges::any_of(findings, [&](const Finding &f) {
+        const auto overlap = firstOverlap(write.bytes, bytes);
+        if (!overlap || std::ranges::any_of(findings, [&](const Finding &f) {
               return f.writer.pc() == write.instruction.pc();
             })) {
           continue;
@@ -135,54 +139,21 @@ public:
   }
 
 private:
-  struct Write {
-    EventId event;
-    IntervalSet bytes;
-    InstructionSnapshot instruction;
-    /// Indices into flushes_ of the flushes ordered after the write, at most
-    /// one per flushing wave: the wave's first.
-    std::vector<int> flushes;
-  };
-  struct Wave {
-    std::vector<Write> writes;
-  };
   struct Flush {
     EventId event;
     WaveId wave;
   };
-
-  bool coveredByWave(const Write &write, WaveId wave) const {
-    return std::ranges::any_of(write.flushes, [&](int flush) {
-      return flushes_[static_cast<size_t>(flush)].wave == wave;
-    });
-  }
-
-  /// Drop the writes covered by a flush that has completed and is ordered before
-  /// every wave.
-  void retireFlushes() {
-    std::vector<int> released;
-    std::erase_if(unreleased_, [&](int flush) {
-      const EventId event = flushes_[static_cast<size_t>(flush)].event;
-      const bool done =
-          completed_(event) &&
-          std::ranges::all_of(std::views::iota(0, static_cast<int>(waves_.size())),
-                              [&](int v) { return orderedBefore_(WaveId{v}, event); });
-      if (done) {
-        released.push_back(flush);
-      }
-      return done;
-    });
-    if (released.empty()) {
-      return;
-    }
-    for (auto &w : waves_) {
-      std::erase_if(w.writes, [&](const Write &write) {
-        return std::ranges::any_of(write.flushes, [&](int flush) {
-          return std::ranges::find(released, flush) != released.end();
-        });
-      });
-    }
-  }
+  struct Write {
+    EventId event;
+    IntervalSet bytes;
+    InstructionSnapshot instruction;
+    /// Only the first covering flush per wave matters. A later flush by that
+    /// wave cannot become visible to a copy before the first one.
+    std::vector<Flush> flushes;
+  };
+  struct Wave {
+    std::vector<Write> writes;
+  };
 
   /// Whether `outer` covers every byte of `inner`. Both are finalized.
   static bool covers(const IntervalSet &outer, const IntervalSet &inner) {
@@ -197,23 +168,17 @@ private:
 
   static std::optional<Interval> firstOverlap(const IntervalSet &a, const IntervalSet &b) {
     for (const auto &iv : b) {
-      if (const auto at = a.firstOverlap(iv.start, iv.end)) {
-        int end = *at + 1;
-        while (end < iv.end && a.contains(end)) {
-          ++end;
-        }
-        return Interval{*at, end};
+      const auto it = std::ranges::upper_bound(a, iv.start, {}, &Interval::end);
+      if (it != a.end() && it->start < iv.end) {
+        return Interval{std::max(it->start, iv.start), std::min(it->end, iv.end)};
       }
     }
     return std::nullopt;
   }
 
   std::vector<Wave> waves_;
-  std::vector<Flush> flushes_;
-  /// Flushes that are not yet both completed and ordered before every wave.
-  std::vector<int> unreleased_;
   OrderedBefore orderedBefore_;
-  Completed completed_;
+  Status status_;
 };
 
 } // namespace rocjitsu::plugins::race_detector
