@@ -275,13 +275,6 @@ private:
   /// Report the earlier writes that need a flush before `instruction`, a copy of `bytes`.
   void check_lds_flush(const amdgpu::Wavefront &wf, const InstructionSnapshot &instruction,
                        const IntervalSet &bytes);
-  /// Record a DS or FLAT write to LDS for the flush check.
-  ///
-  /// `or_dword` is the dword addressed by all lanes of a DS OR, and `or_lanes` the number of
-  /// lanes; both are unused for another write.
-  void record_lds_flush_write(const amdgpu::Wavefront &wf, const InstructionSnapshot &instruction,
-                              EventId event, const IntervalSet &bytes, bool is_or,
-                              std::optional<int> or_dword, int or_lanes);
 };
 
 } // namespace rocjitsu::plugins::race_detector

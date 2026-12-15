@@ -1257,34 +1257,23 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     // A mixed FLAT access writes its LDS lanes after its global lanes complete,
     // possibly after a later flush issues. The flush follows the access in
     // program order, as LLVM places it, so it covers the write.
-    const bool flush_check = detector->ldsFlush() && !ldsAccess.barrier_arrive;
-    const bool flush_write = flush_check && (!d.is_load || d.atomic_op != amdgpu::AtomicOp::NONE);
-    IntervalSet flush_bytes;
-    if (flush_write) {
-      flush_bytes = defer_lds ? s->mixed_lds->intervals : intervals;
-    }
     const auto event =
         rs->registerEventWithIntervals(instruction, type, std::move(intervals), obligations,
                                        memoryOrder, ldsAccess, defer_lds || d.ds_src2);
-    if (flush_write) {
-      // The aligned dword updated by every lane of a DS atomic, if all update one dword.
-      std::optional<int> dword;
-      bool one_dword =
-          numAddressSets == 1 && access.decoded_space == amdgpu::DecodedMemorySpace::LOCAL;
-      int lanes = 0;
-      for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-        if (laneBytes[0][lane] == 0) {
-          continue;
-        }
-        ++lanes;
-        const int lane_dword = static_cast<int>(addressSets[0][lane] / 4);
-        one_dword = one_dword && laneBytes[0][lane] == 4 && addressSets[0][lane] % 4 == 0 &&
-                    (!dword || *dword == lane_dword);
-        dword = lane_dword;
+    if (auto *tracker = detector->ldsFlush();
+        tracker && event.isValid() && !ldsAccess.barrier_arrive &&
+        (!d.is_load || d.atomic_op != amdgpu::AtomicOp::NONE)) {
+      const auto &bytes =
+          defer_lds ? s->mixed_lds->intervals : detector->events().ldsIntervals(event);
+      // Aligned dword atomics cover just four bytes when every lane hits the same address.
+      if (d.atomic_op == amdgpu::AtomicOp::OR &&
+          access.decoded_space == amdgpu::DecodedMemorySpace::LOCAL && numAddressSets == 1 &&
+          ldsAccess.aligned_atomic_bytes == 4 && bytes.getTotalBytes() == 4 &&
+          std::ranges::count(laneBytes[0], 4u) >= LdsFlushTracker::kFlushLanes) {
+        tracker->recordFlush(waveId, event);
+      } else {
+        tracker->recordWrite(waveId, event, bytes, instruction);
       }
-      record_lds_flush_write(wf, instruction, event, flush_bytes,
-                             d.atomic_op == amdgpu::AtomicOp::OR, one_dword ? dword : std::nullopt,
-                             lanes);
     }
     if (event.isValid() && d.ds_src2) {
       src2Reads.finalize();
@@ -1554,8 +1543,8 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   s->tensor_transfer = rs->registerLdsRangeEvent(
       instruction, issue.is_load ? MemoryEventType::GLOBAL_TO_LDS : MemoryEventType::LDS_TO_GLOBAL,
       ranges, obligations, memoryOrder);
-  if (detector->ldsFlush()) {
-    check_lds_flush(wf, instruction, lds_range_bytes(*detector, ranges));
+  if (detector->ldsFlush() && s->tensor_transfer.isValid()) {
+    check_lds_flush(wf, instruction, detector->events().ldsIntervals(s->tensor_transfer));
   }
 }
 
@@ -1615,26 +1604,6 @@ void RaceDetectorPlugin::check_lds_flush(const amdgpu::Wavefront &wf,
     text += "END_MISSING_FLUSH\n";
     std::lock_guard<std::mutex> lock(report_mutex_);
     sink().write(text);
-  }
-}
-
-void RaceDetectorPlugin::record_lds_flush_write(const amdgpu::Wavefront &wf,
-                                                const InstructionSnapshot &instruction,
-                                                EventId event, const IntervalSet &bytes, bool is_or,
-                                                std::optional<int> or_dword, int or_lanes) {
-  auto *s = get_state(wf);
-  if (!s || !s->race_state) {
-    return;
-  }
-  auto *rs = s->race_state.get();
-  LdsFlushTracker *tracker = rs->getDetector()->ldsFlush();
-  if (!tracker) {
-    return;
-  }
-  if (is_or) {
-    tracker->recordAtomic(rs->getWaveId(), event, or_dword, or_lanes, bytes, instruction);
-  } else {
-    tracker->recordWrite(rs->getWaveId(), event, bytes, instruction);
   }
 }
 

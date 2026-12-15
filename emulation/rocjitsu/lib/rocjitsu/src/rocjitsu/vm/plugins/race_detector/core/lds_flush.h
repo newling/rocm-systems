@@ -78,16 +78,8 @@ public:
     writes.erase(std::remove_if(writes.begin(), published, redundant), published);
   }
 
-  /// @brief Record a DS OR, as a flush or as a write.
-  ///
-  /// `dword` is the LDS dword every active lane addresses, or nullopt when the
-  /// lanes address more than one. Returns whether the atomic is a flush.
-  bool recordAtomic(WaveId wave, EventId event, std::optional<int> dword, int lanes,
-                    const IntervalSet &bytes, const InstructionSnapshot &instruction) {
-    if (!dword || lanes < kFlushLanes || !event.isValid()) {
-      recordWrite(wave, event, bytes, instruction);
-      return false;
-    }
+  /// Record the first DS flush by this wave after each ordered write.
+  void recordFlush(WaveId wave, EventId event) {
     for (size_t i = 0; i < waves_.size(); ++i) {
       const bool own = static_cast<int>(i) == wave.value;
       for (auto &write : waves_[i].writes) {
@@ -101,7 +93,6 @@ public:
         write.flushes.push_back({event, wave});
       }
     }
-    return true;
   }
 
   struct Finding {
