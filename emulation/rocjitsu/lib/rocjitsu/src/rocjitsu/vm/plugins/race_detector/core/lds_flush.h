@@ -49,6 +49,20 @@ public:
     }
   }
 
+  /// A fault can cancel a routed issue before its LDS lanes execute. Other
+  /// waves can issue newer events while this wave is waiting for a retry.
+  void cancelRoutedIssue(WaveId wave, int firstEvent) {
+    std::erase_if(waves_[wave.value].writes,
+                  [&](const Write &write) { return write.event.value >= firstEvent; });
+    for (auto &writer : waves_) {
+      for (auto &write : writer.writes) {
+        std::erase_if(write.flushes, [&](const Flush &flush) {
+          return flush.wave == wave && flush.event.value >= firstEvent;
+        });
+      }
+    }
+  }
+
   /// A peer may see an earlier iteration without seeing the next one. Only
   /// coalesce writes from the same PC once every live wave sees the newer one.
   void publishWrite(WaveId wave, EventId event) {

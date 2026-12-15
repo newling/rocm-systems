@@ -7806,6 +7806,7 @@ TEST(RaceDetectorPluginTest, MixedFlatAccessesLdsOnlyAfterItsGlobalLanesSucceed)
       auto &sink = config.emplace<StringSink>();
       f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(config));
       auto plugin = std::make_unique<RaceDetectorPlugin>();
+      ASSERT_TRUE(plugin->initialize(R"({"lds_flush":true})").succeeded());
       auto *plugin_ptr = plugin.get();
       ASSERT_TRUE(f.plugin_group_->add(std::move(plugin)));
       f.soc->set_plugin_group(f.plugin_group_);
@@ -7898,6 +7899,13 @@ TEST(RaceDetectorPluginTest, MixedFlatAccessesLdsOnlyAfterItsGlobalLanesSucceed)
       EXPECT_EQ(cu->lds().read32(32), expected);
       EXPECT_EQ(state->race_state->getWaveMemoryEvents().empty(), fault);
       EXPECT_EQ(sink.str().find("Race on LDS byte 32") != std::string::npos, !fault) << sink.str();
+      // A copy by the mixed wave needs a flush only if its LDS lane wrote.
+      IntervalSet copy;
+      copy.append(32, 36);
+      auto *tracker = state->race_state->getDetector()->ldsFlush();
+      ASSERT_NE(tracker, nullptr);
+      const auto findings = tracker->checkCopy(state->race_state->getWaveId(), copy);
+      EXPECT_EQ(findings.size(), !fault && op != Access::Load ? 1u : 0u);
       mixed->set_address_space({});
       cu->set_gpu_vm(nullptr);
     }

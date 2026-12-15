@@ -56,6 +56,9 @@ void WaveRaceState::cancelRoutedIssue(const Instruction &inst) {
     return;
   }
   detector->restoreRoutedChanges(routedChanges);
+  if (auto *tracker = detector->ldsFlush()) {
+    tracker->cancelRoutedIssue(waveId, firstRoutedEvent);
+  }
   while (!waveMemoryEvents.empty() && waveMemoryEvents.back().value >= firstRoutedEvent) {
     const EventId event = waveMemoryEvents.back();
     detector->retireEvent(event);
