@@ -1580,11 +1580,11 @@ void RaceDetectorPlugin::check_lds_flush(const amdgpu::Wavefront &wf,
     uint64_t entry_pc = 0;
     {
       std::lock_guard<std::mutex> lock(report_mutex_);
-      if (!observed_missing_flush_.emplace(dispatch_id, instruction.pc(), writer_pc).second) {
+      auto &reports = dispatch_reports_[dispatch_id];
+      if (!reports.missing_flush_sites.emplace(instruction.pc(), writer_pc).second) {
         continue;
       }
       ++missing_flush_reports_;
-      const DispatchReports &reports = dispatch_reports_[dispatch_id];
       kernel_name = reports.kernel_name;
       kernel_symbol = reports.kernel_symbol;
       entry_pc = reports.entry_pc;

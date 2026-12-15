@@ -14903,6 +14903,31 @@ TEST_F(LdsFlushTest, TensorLoadOverStoreNeedsFlush) {
   EXPECT_EQ(reports(0), 1u);
 }
 
+TEST_F(LdsFlushTest, ReusedDispatchIdGetsFreshFlushReportSites) {
+  auto &group = *fixture.plugin_group_;
+  const auto run = [&] {
+    waves[0]->pc = 0x100;
+    ds_write(0, 32);
+    wait_dscnt(0);
+    const uint64_t before_copy = waves[0]->pc;
+    tensor_store(0, {{.address = 32, .bytes = 4}});
+    wait_tensorcnt(0, 0);
+    waves[0]->pc = before_copy;
+    tensor_store(0, {{.address = 32, .bytes = 4}});
+    wait_tensorcnt(0, 0);
+  };
+  run();
+  EXPECT_EQ(reports(0), 1u);
+  const uint32_t dispatch = waves[0]->dispatch_id();
+  for (auto *wave : waves)
+    group.onAmdgpuWavefrontHalted(*wave);
+  group.onAmdgpuDispatchExecutionEnd(dispatch);
+  group.onAmdgpuDispatchExecutionBegin(dispatch);
+  group.onAmdgpuWorkgroupDispatched(dispatch, 0, 256, 128, waves);
+  run();
+  EXPECT_EQ(reports(0), 2u);
+}
+
 TEST_F(LdsFlushTest, SummaryCountsReports) {
   ds_write(0, 32);
   wait_dscnt(0);
