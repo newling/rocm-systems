@@ -14853,6 +14853,39 @@ TEST_F(LdsFlushTest, TensorLoadBeforeALaterStoreNeedsFlushAfterTheEarlierOne) {
   EXPECT_EQ(reports(0), 1u);
 }
 
+TEST_F(LdsFlushTest, LoopStoreDoesNotHideTheIterationPublishedByTheBarrier) {
+  const uint64_t loop = waves[1]->pc;
+  ds_write(1, 32);
+  wait_dscnt(1);
+  barrier();
+  waves[1]->pc = loop;
+  ds_write(1, 32);
+  EXPECT_TRUE(tensor_store(0, {{.address = 32, .bytes = 4}}));
+  EXPECT_EQ(reports(0), 1u);
+}
+
+TEST_F(LdsFlushTest, CopyBeforeTheNextLoopIterationStillNeedsAFlush) {
+  const uint64_t loop = waves[1]->pc;
+  ds_write(1, 32);
+  wait_dscnt(1);
+  barrier();
+  tensor_store(0, {{.address = 32, .bytes = 4}});
+  waves[1]->pc = loop;
+  EXPECT_TRUE(ds_write(1, 32));
+  EXPECT_EQ(reports(0), 1u);
+}
+
+TEST_F(LdsFlushTest, PartialWaitPublishesOnlyTheFirstOfTwoStores) {
+  ds_write(1, 32);
+  const uint64_t first_pc = waves[1]->pc;
+  ds_write(1, 32);
+  wait_dscnt(1, 1);
+  barrier();
+  EXPECT_TRUE(tensor_store(0, {{.address = 32, .bytes = 4}}));
+  EXPECT_EQ(reports(0), 1u);
+  EXPECT_NE(sink->str().find(std::format("writer_pc={:#x} ", first_pc)), std::string::npos);
+}
+
 TEST_F(LdsFlushTest, OwnStoreWithoutWaitNeedsFlush) {
   ds_write(0, 32);
   tensor_load(0, {{.address = 32, .bytes = 16}});

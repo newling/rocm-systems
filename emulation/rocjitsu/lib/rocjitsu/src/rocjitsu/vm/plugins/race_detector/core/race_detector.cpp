@@ -474,6 +474,9 @@ void RaceDetector::retireLdsIntervals(EventId eventId) {
   // wave trims as it retires events.
   const bool inFlight = events_.releaseEpoch(eventId) == 0;
   if (events_.writesLds(eventId)) {
+    if (ldsFlush_ && events_.ldsAccessComplete(eventId)) {
+      ldsFlush_->publishWrite(events_.waveId(eventId), eventId);
+    }
     if (inFlight) {
       removeFromUnorderedList(ldsWriteEvents, eventId);
     }

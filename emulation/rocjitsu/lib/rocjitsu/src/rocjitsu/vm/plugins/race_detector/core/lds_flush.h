@@ -6,10 +6,13 @@
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <optional>
 #include <ranges>
+#include <utility>
 #include <vector>
 
 namespace rocjitsu::plugins::race_detector {
@@ -41,7 +44,24 @@ public:
   /// @brief Record a DS or FLAT store or atomic to LDS.
   void recordWrite(WaveId wave, EventId event, const IntervalSet &bytes,
                    const InstructionSnapshot &instruction) {
-    addWrite(waves_[wave.value], event, bytes, instruction);
+    if (event.isValid() && !bytes.empty()) {
+      waves_[wave.value].writes.push_back({event, bytes, instruction, {}});
+    }
+  }
+
+  /// A peer may see an earlier iteration without seeing the next one. Only
+  /// coalesce writes from the same PC once every live wave sees the newer one.
+  void publishWrite(WaveId wave, EventId event) {
+    auto &writes = waves_[wave.value].writes;
+    const auto published = std::ranges::find(writes, event, &Write::event);
+    if (published == writes.end()) {
+      return;
+    }
+    const auto redundant = [&](const Write &old) {
+      return old.instruction.pc() == published->instruction.pc() &&
+             covers(published->bytes, old.bytes);
+    };
+    writes.erase(std::remove_if(writes.begin(), published, redundant), published);
   }
 
   /// @brief Record a DS OR, as a flush or as a write.
@@ -51,7 +71,7 @@ public:
   bool recordAtomic(WaveId wave, EventId event, std::optional<int> dword, int lanes,
                     const IntervalSet &bytes, const InstructionSnapshot &instruction) {
     if (!dword || lanes < kFlushLanes || !event.isValid()) {
-      addWrite(waves_[wave.value], event, bytes, instruction);
+      recordWrite(wave, event, bytes, instruction);
       return false;
     }
     const int flush = static_cast<int>(flushes_.size());
@@ -135,21 +155,6 @@ private:
     return std::ranges::any_of(write.flushes, [&](int flush) {
       return flushes_[static_cast<size_t>(flush)].wave == wave;
     });
-  }
-
-  void addWrite(Wave &w, EventId event, const IntervalSet &bytes,
-                const InstructionSnapshot &instruction) {
-    if (!event.isValid() || bytes.empty()) {
-      return;
-    }
-    // Drop an earlier write whose bytes this write covers when it can add no
-    // finding: it has the same PC, so its findings repeat this write's, or it
-    // has not completed, so a wait or barrier that orders it orders this write.
-    std::erase_if(w.writes, [&](const Write &old) {
-      return covers(bytes, old.bytes) &&
-             (old.instruction.pc() == instruction.pc() || !completed_(old.event));
-    });
-    w.writes.push_back({event, bytes, instruction, {}});
   }
 
   /// Drop the writes covered by a flush that has completed and is ordered before
