@@ -26,7 +26,7 @@ namespace rocjitsu::plugins::race_detector {
 ///
 /// A write by the copying wave is checked whenever it issued before the copy.
 /// A write by another wave is checked only once a barrier orders it before the
-/// copy; before that, the detector reports the pair as a race.
+/// copy. Unordered pairs are subject to the ordinary race checks.
 class LdsFlushTracker {
 public:
   /// Whether `event`, an LDS access, is ordered before an access by `accessor`.

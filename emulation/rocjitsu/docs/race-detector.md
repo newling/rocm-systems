@@ -300,20 +300,24 @@ tensor, asynchronous or cluster access to LDS. LLVM inserts the flush before
 each such access under the subtarget feature
 `needs-lds-flush-for-async-lds-access`
 ([llvm/llvm-project#250834](https://github.com/llvm/llvm-project/pull/250834)).
-LLVM emits the flush as a `ds_or_b32` of zero from six lanes to one dword,
-followed by `s_wait_dscnt 0`. The check treats a 32-bit DS OR from six or more
-lanes to one dword as a flush once a DS wait has completed it.
+LLVM emits a `ds_or_b32` of zero from six lanes to one dword, followed by
+`s_wait_dscnt 0`. The detector accepts a 32-bit DS OR from six or more lanes
+to one aligned dword once a DS wait has completed it. It does not check the
+OR operand or require a separate flush before every copy.
 
-With the `lds_flush` option enabled, the plugin reports a tensor or asynchronous copy
-that accesses LDS bytes stored by an earlier DS or FLAT write, when no flush
-is ordered between the write and the copy. A write by the copying wave is
-earlier when it issued before the copy; a write by another wave, when a
-barrier orders it before the copy. A write by another wave that no barrier
-orders before the copy is a race, which the race checks report. A
-flush by the writing wave is ordered after the wave's earlier writes; a flush
-by another wave needs a barrier between the write and the flush. A flush by a
-wave other than the copying wave needs a barrier between the flush and the
-copy. The check applies to CDNA 5. It is off by default; enable it with:
+With `lds_flush` enabled, the plugin reports a tensor or asynchronous copy
+that overlaps an earlier DS or FLAT write to LDS with no intervening flush.
+The copying wave's own writes count as soon as they issue. Another wave's
+writes count once a barrier orders them before the copy. Unordered peer
+writes go through the ordinary race checks. If the copy also writes LDS,
+reporting that write-after-write race requires `lds_waw`.
+
+A flush by the writing wave follows its earlier writes. A flush by another
+wave needs a barrier between the write and the flush. If the flushing and
+copying waves differ, they also need a barrier between the flush and the copy.
+
+The check applies to the current workgroup's LDS on CDNA 5. It does not
+check multicast writes to a peer workgroup. It is off by default. Enable it with:
 
 ```json
 { "wait_checking": "on", "require_all_plugins": true, "plugins": { "race": { "lds_flush": true } } }
@@ -322,8 +326,9 @@ copy. The check applies to CDNA 5. It is off by default; enable it with:
 Each finding is a `MISSING_FLUSH` block ending with `END_MISSING_FLUSH`. Its
 header gives the copy's `pc` and `offset` from the kernel entry, the write's
 `writer_wave`, `writer_pc` and `writer_offset`, and `bytes`, the lowest
-range of bytes shared by the copy and the write. The plugin's summary counts
-the blocks.
+range of bytes shared by the copy and the write. The plugin reports each
+pair of copy and writer PCs once per dispatch. Its summary counts these
+blocks separately from races.
 
 ## What this plugin detects
 
