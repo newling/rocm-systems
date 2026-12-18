@@ -101,6 +101,8 @@ public:
   std::string full_path() const;
   simdojo::ComponentID id() const;
   simdojo::SimulationEngine *engine() const;
+  /// Latest simulation tick, or zero before the CU is attached to an engine.
+  simdojo::Tick simulation_tick() const;
   uint32_t fetch_instruction_word(uint64_t address, uint32_t process_id) const;
   void request_functional_yield();
   void wake_sleeping_workgroup(const Wavefront &issuer,

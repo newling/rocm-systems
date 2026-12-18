@@ -117,6 +117,11 @@ void InstructionComputeUnitView::export_shader_outputs(Wavefront &wf, uint8_t ta
   handler(wf, packet);
 }
 
+simdojo::Tick InstructionComputeUnitView::simulation_tick() const {
+  const auto *sim = engine();
+  return sim ? sim->global_time() : 0;
+}
+
 uint64_t ComputeUnitCore::model_realtime_timestamp() const {
   const auto *sim = engine();
   return model_realtime_origin_ + (sim ? sim->global_time() : 0);

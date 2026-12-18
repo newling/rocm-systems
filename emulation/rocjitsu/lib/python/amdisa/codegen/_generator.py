@@ -7920,10 +7920,8 @@ class CodeGenerator:
             return '\n'.join(L)
 
         if cls == 'scalar_shader_cycles':
-            L.append('  auto *engine = wf.cu().engine();')
-            L.append('  uint64_t cycles = engine ? engine->global_time() : 0;')
             L.append(
-                f'  amdgpu::RegisterAccess(wf).write_scalar64({dst_ops[0]}, cycles);'
+                f'  amdgpu::RegisterAccess(wf).write_scalar64({dst_ops[0]}, wf.cu().simulation_tick());'
             )
             return '\n'.join(L)
 
@@ -17849,7 +17847,6 @@ class CodeGenerator:
                     and (s := self.semantics.instructions.get(i.name))
                     and s.semantic_class
                     in (
-                        'scalar_shader_cycles',
                         'scalar_sendmsg_rtn',
                         'vector_cvt_scale',
                     )
@@ -17857,13 +17854,6 @@ class CodeGenerator:
                 )
                 if requires_compute_unit:
                     cpp_includes.append(('rocjitsu/vm/amdgpu/cu/compute_unit.h', False))
-                if any(
-                    self.semantics
-                    and (s := self.semantics.instructions.get(i.name))
-                    and s.semantic_class == 'scalar_shader_cycles'
-                    for i in all_insts
-                ):
-                    cpp_includes.append(('simdojo/sim/simulation.h', False))
                 if any(
                     'amdgpu::arith::exec_dense_fp_matrix<' in str(impl)
                     or 'amdgpu::arith::exec_sparse_matrix<' in str(impl)

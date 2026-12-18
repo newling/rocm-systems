@@ -13,7 +13,6 @@
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
-#include "simdojo/sim/simulation.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include "util/log.h"
@@ -133,9 +132,7 @@ void SBrevB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void SGetShaderCyclesU64Sop1::execute_impl(amdgpu::Wavefront &wf) {
-  auto *engine = wf.cu().engine();
-  uint64_t cycles = engine ? engine->global_time() : 0;
-  amdgpu::RegisterAccess(wf).write_scalar64(sdst, cycles);
+  amdgpu::RegisterAccess(wf).write_scalar64(sdst, wf.cu().simulation_tick());
 }
 
 void SCtzI32B32Sop1::execute_impl(amdgpu::Wavefront &wf) {
