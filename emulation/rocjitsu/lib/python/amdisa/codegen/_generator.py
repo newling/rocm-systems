@@ -17858,6 +17858,13 @@ class CodeGenerator:
                 if requires_compute_unit:
                     cpp_includes.append(('rocjitsu/vm/amdgpu/cu/compute_unit.h', False))
                 if any(
+                    self.semantics
+                    and (s := self.semantics.instructions.get(i.name))
+                    and s.semantic_class == 'scalar_shader_cycles'
+                    for i in all_insts
+                ):
+                    cpp_includes.append(('simdojo/sim/simulation.h', False))
+                if any(
                     'amdgpu::arith::exec_dense_fp_matrix<' in str(impl)
                     or 'amdgpu::arith::exec_sparse_matrix<' in str(impl)
                     for impl in class_func_impls.model + class_func_impls.execution
@@ -18943,7 +18950,6 @@ class CodeGenerator:
             '#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"',
             '#include "rocjitsu/vm/amdgpu/cu/mem_state.h"',
             '#include "rocjitsu/vm/amdgpu/cu/register_access.h"',
-            '#include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/scalar_f16_source.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"',

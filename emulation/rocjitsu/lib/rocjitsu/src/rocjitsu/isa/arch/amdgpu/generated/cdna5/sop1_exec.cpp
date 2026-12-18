@@ -13,6 +13,7 @@
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
+#include "simdojo/sim/simulation.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include "util/log.h"
