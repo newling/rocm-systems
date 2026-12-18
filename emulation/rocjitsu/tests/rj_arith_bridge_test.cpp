@@ -1631,10 +1631,6 @@ TEST(ArithBridgeTest, UnobservedVectorWritesPreserveAliasesMasksAndRejectedOutpu
   }
 }
 
-TEST(ArithBridgeTest, UnobservedVop3ReadsFollowCurrentIndexAndAllocation) {
-  arith_test::check_indexed_vop3_reads();
-}
-
 TEST(ArithBridgeTest, UniformWordsDistinguishLiteralPayloadsFromSelectors) {
   for (uint32_t lanes : {32u, 64u}) {
     BridgeFixture fixture(false, lanes);
@@ -13970,10 +13966,6 @@ TEST(ArithBridgeTest, Dot4DppObservesOnlyWritableLanes) {
   }
 }
 
-TEST(ArithBridgeTest, Fp8SdwaRejectsPendingInputFailure) {
-  arith_test::check_fp8_sdwa_pending_failure();
-}
-
 TEST(ArithBridgeTest, CdnaFp8Widening) {
   for (auto arch :
        {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
@@ -16957,10 +16949,6 @@ TEST(ArithBridgeTest, Cdna5MixedFmaHalfSourcesFollowHalfDenormMode) {
           << lane;
     }
   }
-}
-
-TEST(ArithBridgeTest, Bf16SdwaRejectsPendingInputFailure) {
-  arith_test::check_bf16_sdwa_pending_failure();
 }
 
 TEST(ArithBridgeTest, Gfx1250IntegerConversions) {
@@ -21239,10 +21227,6 @@ TEST(ArithBridgeTest, WideScaledNarrowLayoutsAndAliases) {
   }
 }
 
-TEST(ArithBridgeTest, WideFp6NarrowPreflightsAllRegisterTuples) {
-  arith_test::check_fp6_narrow_register_bounds();
-}
-
 TEST(ArithBridgeTest, ScaledNarrowGfx950LayoutsAndPolicies) {
   struct Form {
     uint16_t opcode;
@@ -22088,8 +22072,6 @@ TEST(ArithBridgeTest, Gfx1250Tanh) {
     }
   }
 }
-
-TEST(ArithBridgeTest, Gfx1250TanhDpp) { arith_test::check_gfx1250_tanh_dpp(); }
 
 TEST(ArithBridgeTest, Gfx1250Bf16Math) {
   using Call = decltype(&rj_internal_arith_v_rcp_bf16_w32_gfx1250);

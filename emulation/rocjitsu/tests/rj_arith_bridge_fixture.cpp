@@ -103,7 +103,7 @@ BridgeFixture::BridgeFixture(rocjitsu::IsaFamily arch, uint32_t lanes, Arithmeti
 
 BridgeFixture::~BridgeFixture() = default;
 
-void check_indexed_vop3_reads() {
+TEST(ArithBridgeTest, UnobservedVop3ReadsFollowCurrentIndexAndAllocation) {
   BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {}, 16);
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
   fixture.cu->set_plugin_group(nullptr);
@@ -137,7 +137,7 @@ void check_indexed_vop3_reads() {
   }
 }
 
-void check_fp8_sdwa_pending_failure() {
+TEST(ArithBridgeTest, Fp8SdwaRejectsPendingInputFailure) {
   BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64);
   fixture.wave->set_exec(1);
   fixture.wave->report_instruction_execution_error(
@@ -151,7 +151,7 @@ void check_fp8_sdwa_pending_failure() {
   EXPECT_TRUE(fixture.recorder->writes.empty());
 }
 
-void check_bf16_sdwa_pending_failure() {
+TEST(ArithBridgeTest, Bf16SdwaRejectsPendingInputFailure) {
   BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64);
   fixture.wave->set_exec(1);
   fixture.wave->report_instruction_execution_error(
@@ -175,7 +175,7 @@ void widen_cdna4_fp6(BridgeFixture &fixture, uint32_t destination, uint32_t sour
                                    fixture.cu->arithmetic_flags(), destination, source, scale, 32);
 }
 
-void check_fp6_narrow_register_bounds() {
+TEST(ArithBridgeTest, WideFp6NarrowPreflightsAllRegisterTuples) {
   for (int invalid_operand : {0, 1, 2}) {
     BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64);
     fixture.wave->set_exec(~0ULL);
@@ -210,7 +210,7 @@ void check_fp6_narrow_register_bounds() {
   }
 }
 
-void check_gfx1250_tanh_dpp() {
+TEST(ArithBridgeTest, Gfx1250TanhDpp) {
   BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5);
   fixture.wave->set_exec((1U << 0) | (1U << 16) | (1U << 17));
   fixture.cu->write_vgpr(fixture.base(), 16, 0x7f800000U);

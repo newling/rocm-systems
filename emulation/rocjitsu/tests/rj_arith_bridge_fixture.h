@@ -70,13 +70,7 @@ public:
   WriteRecorder *recorder = nullptr;
 };
 
-// These drivers use concrete CDNA operands. Keeping them with the fixture setup
-// lets the rest of the bridge tests omit those generated operand definitions.
-void check_indexed_vop3_reads();
-void check_fp8_sdwa_pending_failure();
-void check_bf16_sdwa_pending_failure();
+// Constructs the concrete CDNA4 scale operand without exposing its generated header.
 void widen_cdna4_fp6(BridgeFixture &fixture, uint32_t destination, uint32_t source);
-void check_fp6_narrow_register_bounds();
-void check_gfx1250_tanh_dpp();
 
 } // namespace rocjitsu::amdgpu::arith_test
