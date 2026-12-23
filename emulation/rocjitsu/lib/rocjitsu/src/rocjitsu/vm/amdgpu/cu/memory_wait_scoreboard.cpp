@@ -638,14 +638,8 @@ void MemoryWaitScoreboard::check_instruction(const Instruction &inst, Wavefront 
       }
       // Check the usual contiguous B128 and matrix tuples a word at a time.
       if (reg->width == 4 || reg->width == 8) {
-        auto pending_four = [&](unsigned start) {
-          bool hit = false;
-          for (unsigned i = 0; i < 4; ++i) {
-            hit |= pending_.pending_vgpr(static_cast<uint16_t>(start + i), 1);
-          }
-          return hit;
-        };
-        return pending_four(index) || (reg->width == 8 && pending_four(index + 4));
+        return pending_.pending_vgpr(static_cast<uint16_t>(index), 4) ||
+               (reg->width == 8 && pending_.pending_vgpr(static_cast<uint16_t>(index + 4), 4));
       }
       return pending_.pending_vgpr(static_cast<uint16_t>(index), reg->width);
     };
