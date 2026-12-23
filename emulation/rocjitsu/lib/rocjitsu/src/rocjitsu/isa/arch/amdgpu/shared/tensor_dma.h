@@ -873,7 +873,11 @@ inline util::Result prepare_tensor(TensorDmaState &state, Wavefront &wf) {
     return util::Result::failure();
   }
   const uint64_t lds_base = uint64_t{wf.lds_base()} + desc.lds_base;
-  if (!state.store_from_lds && !desc.iterate && desc.rank() == 2 && desc.tile_dims[0] &&
+  // Higher axes of a single-plane tile contribute only coordinate zero.
+  // That coordinate is still masked if a higher tensor extent is zero.
+  const bool single_plane = desc.rank() == 2 || (desc.rank() > 2 && !layout.empty() &&
+                                                 *element_count == state.dense_element_count());
+  if (!state.store_from_lds && !desc.iterate && single_plane && desc.tile_dims[0] &&
       desc.tile_rows() &&
       (!desc.pad || tensor_dma_lds_padding(desc).interval_bytes % desc.elem_size == 0) &&
       lds_base + tensor_dma_lds_byte(desc, false, 0, *element_count - 1) + desc.elem_size <=
