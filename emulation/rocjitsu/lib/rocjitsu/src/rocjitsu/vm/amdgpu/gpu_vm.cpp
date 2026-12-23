@@ -976,14 +976,6 @@ bool GpuVmAccess::revoked() const {
   return access_state_ != nullptr && !access_state_->valid.load(std::memory_order_acquire);
 }
 
-size_t GpuVmAccess::try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
-                                  std::span<std::byte> dst) const {
-  if (!row_bytes || row_bytes > kMaxContiguousBytes) {
-    return 0;
-  }
-  return try_read_strided({address, stride, row_bytes, row_bytes}, dst) / row_bytes;
-}
-
 size_t GpuVmAccess::try_read_strided(const VmStridedRead &read, std::span<std::byte> dst) const {
   const auto &[address, stride, row_bytes, dst_pitch] = read;
   if (!row_bytes || row_bytes > dst_pitch || dst.size() % dst_pitch) {
