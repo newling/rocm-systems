@@ -16,12 +16,16 @@
 #include <atomic>
 #include <bit>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <format>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
+#include <span>
 #include <type_traits>
 #include <utility>
 
