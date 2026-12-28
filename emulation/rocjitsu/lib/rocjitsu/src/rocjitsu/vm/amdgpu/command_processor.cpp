@@ -93,6 +93,10 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
   // handlerless doorbell_event_ would be silently dropped by the engine.
   doorbell_event_.set_handler(
       [this](simdojo::Tick ts, simdojo::Message *) { handle_doorbell(ts); });
+  fanout_placement_event_.set_handler([this](simdojo::Tick ts, simdojo::Message *) {
+    fanout_placement_pending_ = false;
+    handle_doorbell(ts);
+  });
   retry_event_.set_handler([this](simdojo::Tick ts, simdojo::Message *) {
     retry_event_pending_.store(false, std::memory_order_release);
     handle_doorbell(ts);
@@ -1191,6 +1195,7 @@ void CommandProcessor::shutdown() {
     coalesce_fanout_wakes_ = false;
   }
   parallel_fanout_ = false;
+  fanout_placement_pending_ = false;
   if (ordered_fanout_) {
     for (auto *cu : cus_) {
       cu->bind_fanout_order(nullptr);
@@ -5865,14 +5870,20 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
         head->total_wgs == 0 || head->total_wgs == head->grid_completion->grid_wgs) {
       return false;
     }
-    engine()->schedule_event_async(doorbell_event(), now);
+    if (!fanout_placement_pending_) {
+      fanout_placement_pending_ = true;
+      engine()->schedule_event_async(&fanout_placement_event_, now);
+    }
     return true;
   };
   if (entries_after != entries_before) {
     stall_recheck_backoff_ = 1;
-    if (entries_before == 0 && defer_grid_placement()) {
-      return;
-    }
+  }
+  // Other doorbells can run in this epoch before the placement event is
+  // delivered. Keep deferring while the grid still qualifies.
+  if ((fanout_placement_pending_ || (entries_before == 0 && entries_after != 0)) &&
+      defer_grid_placement()) {
+    return;
   }
   util::Logger::cp([&](auto &os) {
     os << std::format("{}: FETCHED {} new entries (total={})", name(),

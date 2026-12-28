@@ -3675,6 +3675,39 @@ TEST(HeldWaveLaunchTest, SharedPoolPlacesNewOwnerAndPeerShardsAtTheSameTick) {
   EXPECT_EQ(fx.signal_value(), 0);
 }
 
+TEST(HeldWaveLaunchTest, DuplicateOwnerDoorbellKeepsPlacementAtTheEpochBoundary) {
+  for (bool duplicate : {false, true}) {
+    SCOPED_TRACE(duplicate);
+    RecordingSocFixture fx;
+    ASSERT_NO_FATAL_FAILURE(fx.initialize(
+        {.xcds = 4, .hold = false, .threading = Threading::ThreadPerXcd, .dispatch_threads = 4}));
+    auto *owner = fx.soc->assign_queue_owner_cp(2);
+    ASSERT_NE(owner, nullptr);
+    auto queue = test::make_fanout_queue(fx.memory, owner);
+    fx.set_signal_value(1);
+    fx.dispatch(*queue, 8, kCdna5WavefrontSize);
+    if (duplicate) {
+      fx.engine->schedule_event_now(owner->doorbell_event());
+    }
+
+    // An equal-priority callback posted after the doorbells runs in their
+    // epoch. The peers can process their shard doorbells at the next epoch.
+    std::optional<size_t> placements_at_probe;
+    simdojo::Event probe{owner, simdojo::EventType::TIMER_CALLBACK,
+                         [&](simdojo::Tick, simdojo::Message *) {
+                           const std::lock_guard lock(fx.log.mutex);
+                           placements_at_probe = fx.log.placements.size();
+                         }};
+    fx.engine->schedule_event_now(&probe);
+    fx.engine->run();
+
+    ASSERT_TRUE(placements_at_probe);
+    EXPECT_EQ(*placements_at_probe, 0u);
+    EXPECT_EQ(placement_ticks(fx.log).size(), 8u);
+    EXPECT_EQ(fx.signal_value(), 0);
+  }
+}
+
 // A CU that does not hold placed waves still hears of each workgroup, whose
 // waves are RUNNING by then.
 TEST(HeldWaveLaunchTest, NonHoldingComputeUnitPlacesRunningWaves) {

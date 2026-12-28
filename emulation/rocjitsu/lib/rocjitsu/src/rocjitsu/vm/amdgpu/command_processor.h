@@ -1207,6 +1207,9 @@ private:
   std::unordered_map<uint64_t, ClusterBarrierState> cluster_barriers_;
 
   simdojo::Event doorbell_event_{this, simdojo::EventType::TIMER_CALLBACK};
+  simdojo::Event fanout_placement_event_{this, simdojo::EventType::TIMER_CALLBACK};
+  /// Owned by this command processor's partition.
+  bool fanout_placement_pending_ = false;
   simdojo::Event dispatch_continuation_event_{this, simdojo::EventType::TIMER_CALLBACK};
   bool dispatch_continuation_pending_ = false;
   simdojo::Tick dispatch_continuation_tick_ = simdojo::kMaxTick;
