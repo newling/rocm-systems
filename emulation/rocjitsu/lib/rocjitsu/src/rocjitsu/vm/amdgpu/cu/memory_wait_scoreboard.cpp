@@ -560,7 +560,7 @@ void MemoryWaitScoreboard::check_instruction_operands(const Instruction &inst, W
     const unsigned limit = direct_vector_limit(wf);
     auto pending = [&](const Operand &op) __attribute__((always_inline)) {
       // A temporary delegate can redirect a read away from the decoded register.
-      if (check_scalar && op.delegate()) [[unlikely]] {
+      if (op.delegate()) [[unlikely]] {
         return true;
       }
       const auto reg = op.decoded_vgpr();

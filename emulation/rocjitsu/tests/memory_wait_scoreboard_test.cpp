@@ -4986,27 +4986,36 @@ TEST_F(MemoryWaitOrderingTest, ShortVectorSpanCannotHideADelegatedSource) {
   ASSERT_EQ(consumer.value()->alu_operand_span().first, 2);
   ASSERT_EQ(consumer.value()->alu_operand_span().width, 3);
   auto &state = wf->ensure_memory_wait_scoreboard();
-  unsigned reports = 0;
-  state.bind(0x200, &reports, [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
-  // Exercise the mixed hazard path with a pending scalar outside the probes.
-  state.add({state.issue(WaitCounterKind::Km, true),
-             0xf8,
-             ~0ull,
-             {RegClass::SGPR, 7, 1},
-             WaitCounterKind::Km,
-             0xf});
-  state.add({state.issue(WaitCounterKind::Load),
-             0x100,
-             1,
-             {RegClass::VGPR, 12, 1},
-             WaitCounterKind::Load,
-             0xf});
-  state.check_instruction(*consumer.value(), *wf);
-  EXPECT_EQ(reports, 0u);
-  ScopedOperandDelegate binding(*const_cast<Operand *>(consumer.value()->src_operand(1)),
-                                const_cast<Operand *>(replacement.value()->src_operand(1)));
-  state.check_instruction(*consumer.value(), *wf);
-  EXPECT_EQ(reports, 1u);
+  for (bool pending_scalar : {false, true}) {
+    SCOPED_TRACE(pending_scalar);
+    state.clear();
+    if (pending_scalar) {
+      state.add({state.issue(WaitCounterKind::Km, true),
+                 0xf8,
+                 ~0ull,
+                 {RegClass::SGPR, 7, 1},
+                 WaitCounterKind::Km,
+                 0xf});
+    }
+    state.add({state.issue(WaitCounterKind::Load),
+               0x100,
+               1,
+               {RegClass::VGPR, 12, 1},
+               WaitCounterKind::Load,
+               0xf});
+    std::vector<MemoryWaitScoreboard::Hazard> hazards;
+    state.bind(0x200, &hazards, [](void *p, const auto &hazard) {
+      static_cast<decltype(hazards) *>(p)->push_back(hazard);
+    });
+    state.check_instruction(*consumer.value(), *wf);
+    EXPECT_TRUE(hazards.empty());
+    ScopedOperandDelegate binding(*const_cast<Operand *>(consumer.value()->src_operand(1)),
+                                  const_cast<Operand *>(replacement.value()->src_operand(1)));
+    state.check_instruction(*consumer.value(), *wf);
+    ASSERT_EQ(hazards.size(), 1u);
+    EXPECT_EQ(hazards.front().producer.reg.index, 12u);
+    EXPECT_FALSE(hazards.front().write);
+  }
 }
 
 TEST_F(MemoryWaitOrderingTest, Cdna5MixedWaitChecksUseDelegatedVectorSource) {
