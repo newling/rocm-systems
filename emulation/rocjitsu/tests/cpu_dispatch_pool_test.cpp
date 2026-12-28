@@ -7,6 +7,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cpu_dispatch_pool.h"
+#include "rocjitsu/vm/amdgpu/cu/decoded_instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
@@ -809,7 +810,9 @@ TEST(CpuDispatchPoolBenchmark, SparseConcurrentSubmissions) {
   constexpr uint32_t kMeasuredRounds = 3;
   constexpr uint32_t kSBranchSelf = 0xBF82FFFFu; // s_branch -1
 
-  for (uint32_t cus_per_submission : {1u, 2u, 4u, 8u, 16u, 32u}) {
+  // With 31 workers and eight partitions, five CUs are the last size where
+  // the pool allows a handoff. Measure both sides of that cutoff.
+  for (uint32_t cus_per_submission : {1u, 2u, 4u, 5u, 6u, 8u, 16u, 32u}) {
     amdgpu::CpuDispatchPool pool(kPoolThreads);
     std::vector<std::unique_ptr<DispatchPoolFixture>> fixtures;
     fixtures.reserve(kSubmissions);
@@ -826,9 +829,12 @@ TEST(CpuDispatchPoolBenchmark, SparseConcurrentSubmissions) {
     submitters.reserve(kSubmissions);
     for (uint32_t i = 0; i < kSubmissions; ++i) {
       submitters.emplace_back([&, i]() {
+        amdgpu::WorkerDecodeCacheScope decode_cache;
+        std::array<amdgpu::FunctionalQuantumResult, kPoolThreads> results;
+        const auto batch = std::span(results).first(cus_per_submission);
         for (uint32_t round = 0; round < kWarmupRounds + kMeasuredRounds; ++round) {
           start_round.arrive_and_wait();
-          pool.run(std::span<amdgpu::ComputeUnitCore *>(fixtures[i]->tasks), kPoolThreads);
+          pool.run(fixtures[i]->tasks, kPoolThreads, batch, kSubmissions, i);
           finish_round.arrive_and_wait();
         }
       });
