@@ -2046,6 +2046,7 @@ add_executable(
     execution_plugin_register_test.cpp
     execution_plugin_memory_test.cpp
     execution_plugin_race_test.cpp
+    execution_plugin_race_memory_test.cpp
     lds-banks/plugin_test.cpp
     race_report_test.cpp
     plugin_config_resolver_test.cpp
