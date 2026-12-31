@@ -8453,7 +8453,8 @@ public:
 void check_vector_footprints(rocjitsu::IsaFamily arch, unsigned wave_size, unsigned num_vgprs,
                              const std::vector<std::vector<uint32_t>> &cases, uint32_t m0 = 0,
                              uint8_t msb = 0, const std::function<void(Wavefront &)> &prepare = {},
-                             bool load_interferes_with_preserved_bytes = false) {
+                             bool load_interferes_with_preserved_bytes = false,
+                             bool unrelated_scalar = false) {
   GpuMemory memory("footprint_memory");
   L2Cache l2("footprint_l2");
   ComputeUnitCore::Config config{};
@@ -8516,6 +8517,14 @@ void check_vector_footprints(rocjitsu::IsaFamily arch, unsigned wave_size, unsig
                          {RegClass::VGPR, static_cast<uint16_t>(reg), 1},
                          counter,
                          static_cast<uint8_t>(1u << byte)});
+              if (unrelated_scalar) {
+                state.add({state.issue(WaitCounterKind::Km, true),
+                           0x104,
+                           ~0ull,
+                           {RegClass::SGPR, 100, 1},
+                           WaitCounterKind::Km,
+                           0xf});
+              }
               state.check_instruction(inst, *wf);
               auto lanes = expected[reg].write[byte] | (replay ? 0 : expected[reg].read[byte]);
               if (!replay && load_interferes_with_preserved_bytes) {
@@ -8932,6 +8941,121 @@ TEST(MemoryWaitFootprintTest, DualArithmeticHazardsMatchObservedVectorAccesses) 
   const auto pair = make_vopd3_pair({VopdOp::FmaF64, vopd_src0_vgpr(0), 4, 8, 12},
                                     {VopdOp::FmaF32, vopd_src0_vgpr(2), 6, 10, 14});
   check_vector_footprints(rocjitsu::IsaFamily::Cdna5, 32, 16, {{pair.begin(), pair.end()}});
+}
+
+// The generator marks whole instruction classes as listing every register
+// access, and the scoreboard then probes only those operands. Check every
+// marked VALU form against execution, also with an unrelated scalar result
+// pending, so a form with an unlisted access cannot hide a dependency.
+TEST(MemoryWaitFootprintTest, ExplicitRegisterAccessFormsMatchObservedVectorAccesses) {
+  using Cases = std::vector<std::vector<uint32_t>>;
+  const auto add_explicit = [](Decoder &decoder, std::span<const uint32_t> words, Cases &cases) {
+    util::StringDiagnostic error;
+    auto decoded = decoder.decode_window(words, 0, error.emitter());
+    if (decoded.succeeded() && (decoded.value()->flags() & VALU) &&
+        (decoded.value()->flags() & EXPLICIT_REGISTER_ACCESSES)) {
+      cases.emplace_back(words.begin(), words.end());
+    }
+  };
+  const auto check = [](rocjitsu::IsaFamily arch, unsigned vgprs, const Cases &cases) {
+    ASSERT_FALSE(cases.empty());
+    for (bool pending_scalar : {false, true}) {
+      SCOPED_TRACE(pending_scalar);
+      check_vector_footprints(arch, 32, vgprs, cases, 0, 0, {}, false, pending_scalar);
+    }
+  };
+
+  auto cdna5_decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  Cases matrices;
+  for (unsigned op = 0; op < 256; ++op) {
+    // OPSEL selects the mixed-format A type. Formats above 4 fail before any read.
+    const bool mixed = op == cdna5::kVWmmaF3216x16x128F8f6f4Vop3p;
+    const bool packed = op == cdna5::kVPkAddF32Vop3p || op == cdna5::kVPkMulF32Vop3p;
+    const unsigned opsels = mixed ? 5 : packed ? 4 : 1;
+    const unsigned opsel_his = mixed || packed ? 4 : 1;
+    // Separate tuples, and for packed pairs a span short enough for the
+    // decoded range check.
+    for (const auto layout : {std::array<uint16_t, 4>{0, 16, 32, 48}, {0, 2, 4, 6}}) {
+      if (!packed && layout[1] == 2) {
+        continue;
+      }
+      for (unsigned opsel = 0; opsel < opsels; ++opsel) {
+        for (unsigned opsel_hi = 0; opsel_hi < opsel_his; ++opsel_hi) {
+          const auto words = cdna5::build_vop3p(op, {.vdst = static_cast<uint8_t>(layout[0]),
+                                                     .opsel = static_cast<uint8_t>(opsel),
+                                                     .src0 = static_cast<uint16_t>(256 + layout[1]),
+                                                     .src1 = static_cast<uint16_t>(256 + layout[2]),
+                                                     .src2 = static_cast<uint16_t>(256 + layout[3]),
+                                                     .opsel_hi = static_cast<uint8_t>(opsel_hi)});
+          add_explicit(*cdna5_decoder, words, matrices);
+        }
+      }
+    }
+  }
+  // Both scale widths select either half of each scale VGPR. The FP8, FP6
+  // and FP4 factors have different tuple sizes.
+  for (uint16_t prefix : {0x35, 0x3a}) {
+    for (uint16_t matrix :
+         {cdna5::kVWmmaF3216x16x128F8f6f4Vop3p, cdna5::kVWmmaF3232x16x128F4Vop3p}) {
+      for (unsigned upper : {0u, 1u, 2u, 3u}) {
+        for (uint8_t format : {0, 2, 4}) {
+          const auto scales =
+              cdna5::build_vop3p(prefix, {.opsel = static_cast<uint8_t>(upper & 1),
+                                          .src0 = 256 + 56,
+                                          .src1 = 256 + 58,
+                                          .src2 = 256,
+                                          .opsel_hi = static_cast<uint8_t>(upper >> 1)});
+          const auto body =
+              cdna5::build_vop3p(matrix, {.vdst = 0,
+                                          .opsel = format,
+                                          .src0 = 256 + 16,
+                                          .src1 = 256 + 32,
+                                          .src2 = 256 + 40,
+                                          .opsel_hi = static_cast<uint8_t>(format & 3)});
+          const std::array words{scales[0], scales[1], body[0], body[1]};
+          add_explicit(*cdna5_decoder, words, matrices);
+        }
+      }
+    }
+  }
+  check(rocjitsu::IsaFamily::Cdna5, 64, matrices);
+
+  // The slots use disjoint registers, so pairing each operation with a move
+  // checks its footprint in both positions.
+  constexpr unsigned kDualMove = 8;
+  Cases dual3;
+  for (unsigned x = 0; x < 64; ++x) {
+    for (unsigned y = 0; y < 64; ++y) {
+      if (x != kDualMove && y != kDualMove) {
+        continue;
+      }
+      const auto words = make_vopd3_pair({static_cast<VopdOp>(x), vopd_src0_vgpr(0), 4, 8, 12},
+                                         {static_cast<VopdOp>(y), vopd_src0_vgpr(2), 6, 10, 14});
+      add_explicit(*cdna5_decoder, words, dual3);
+    }
+  }
+  check(rocjitsu::IsaFamily::Cdna5, 16, dual3);
+
+  // Each slot uses a different bank. The trailing literal serves FMAAK/FMAMK.
+  for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+                    rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    SCOPED_TRACE(static_cast<int>(arch));
+    auto decoder = Decoder::create(arch);
+    Cases dual;
+    for (uint32_t x = 0; x < 16; ++x) {
+      for (uint32_t y = 0; y < 32; ++y) {
+        if (x != kDualMove && y != kDualMove) {
+          continue;
+        }
+        // v0/v1 :: v2/v3 sources, v4 and v5 destinations.
+        const std::array<uint32_t, 3> words{
+            (0x32u << 26) | (x << 22) | (y << 17) | (1u << 9) | 256u,
+            (4u << 24) | (2u << 17) | (3u << 9) | 258u, 0x3f800000u};
+        add_explicit(*decoder, words, dual);
+      }
+    }
+    check(arch, 16, dual);
+  }
 }
 
 TEST(MemoryWaitFootprintTest, ValuPermutationsCheckConsumedLanesBeforeExecution) {
